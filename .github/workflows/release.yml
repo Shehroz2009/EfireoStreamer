@@ -25,7 +25,12 @@ jobs:
       - name: Build binaries for all platforms
         run: |
           chmod +x build.sh
-          ./build.sh dist
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            BUILD_VER="${GITHUB_REF_NAME}"
+          else
+            BUILD_VER="dev"
+          fi
+          ./build.sh dist "${BUILD_VER}"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
