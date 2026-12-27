@@ -3,105 +3,199 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
+	"io"
 	"testing"
 	"time"
 )
 
-func makeMP4Box(boxType string, payload []byte) []byte {
-	total := uint32(8 + len(payload))
-	buf := make([]byte, total)
-	binary.BigEndian.PutUint32(buf[0:4], total)
-	copy(buf[4:8], boxType)
-	copy(buf[8:], payload)
-	return buf
-}
-
-func TestInsertRealTimeFlag(t *testing.T) {
-	args := []string{"-hide_banner", "-loglevel", "error", "-ss", "10.00", "-i", "/tmp/a.mp4", "-f", "mp4", "pipe:1"}
-	got := insertRealTimeFlag(args)
-	if len(got) != len(args)+1 {
-		t.Fatalf("expected %d args, got %d", len(args)+1, len(got))
-	}
-	if got[5] != "-re" || got[6] != "-i" {
-		t.Fatalf("expected -re right before -i, got %v", got)
+func readAllFromTranscode(ctx context.Context, s *sharedTranscode, rd *transcodeReader) ([]byte, error) {
+	var out bytes.Buffer
+	buf := make([]byte, 16)
+	for {
+		n, err := s.read(ctx, rd, buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if err == io.EOF {
+			return out.Bytes(), nil
+		}
+		if err != nil {
+			return out.Bytes(), err
+		}
 	}
 }
 
-func TestSharedTranscodeMP4InitAndFanOut(t *testing.T) {
-	ftyp := makeMP4Box("ftyp", []byte("isom"))
-	moov := makeMP4Box("moov", []byte("meta"))
-	moof1 := makeMP4Box("moof", []byte("m1"))
-	mdat1 := makeMP4Box("mdat", []byte("d1"))
-	moof2 := makeMP4Box("moof", []byte("m2"))
-	mdat2 := makeMP4Box("mdat", []byte("d2"))
+func TestCanJoin(t *testing.T) {
+	if !canJoin(10, 10.8) {
+		t.Fatalf("expected canJoin(10, 10.8) to be true")
+	}
+	if canJoin(10, 11.5) {
+		t.Fatalf("expected canJoin(10, 11.5) to be false")
+	}
+}
 
-	var stream bytes.Buffer
-	stream.Write(ftyp)
-	stream.Write(moov)
-	stream.Write(moof1)
-	stream.Write(mdat1)
+func TestSharedTranscodeLateJoinerGetsFullStream(t *testing.T) {
+	pr, pw := io.Pipe()
+	s := newSharedTranscode(0)
+	go s.pump(pr)
 
-	s := newSharedTranscode(0, true, nil)
-	go s.readMP4Boxes(&stream)
+	rdA := s.attach()
+	if rdA == nil {
+		t.Fatalf("expected reader A to attach")
+	}
+	defer s.detach(rdA)
 
-	// Wait for readMP4Boxes to finish processing init segment and moof1+mdat1.
+	chunk1 := []byte("0123456789abcdef")
+	chunk2 := []byte("GHIJKLMNOPQRSTUV")
+	if _, err := pw.Write(chunk1); err != nil {
+		t.Fatalf("write chunk1: %v", err)
+	}
+
+	gotA1 := make([]byte, len(chunk1))
+	n, err := s.read(context.Background(), rdA, gotA1)
+	if err != nil || !bytes.Equal(gotA1[:n], chunk1) {
+		t.Fatalf("reader A first read failed: n=%d err=%v got=%q", n, err, gotA1[:n])
+	}
+
+	// Late joiner attaches after chunk1 has already been written and read by A.
+	rdB := s.attach()
+	if rdB == nil {
+		t.Fatalf("expected late reader B to attach")
+	}
+	defer s.detach(rdB)
+
+	if _, err := pw.Write(chunk2); err != nil {
+		t.Fatalf("write chunk2: %v", err)
+	}
+	if err := pw.Close(); err != nil {
+		t.Fatalf("close pipe: %v", err)
+	}
+
+	restA, err := readAllFromTranscode(context.Background(), s, rdA)
+	if err != nil {
+		t.Fatalf("reader A readAll: %v", err)
+	}
+	gotA := append(gotA1[:n], restA...)
+
+	gotB, err := readAllFromTranscode(context.Background(), s, rdB)
+	if err != nil {
+		t.Fatalf("reader B readAll: %v", err)
+	}
+
+	want := append(append([]byte{}, chunk1...), chunk2...)
+	if !bytes.Equal(gotA, want) {
+		t.Fatalf("reader A got %q, want %q", gotA, want)
+	}
+	if !bytes.Equal(gotB, want) {
+		t.Fatalf("reader B got %q, want %q", gotB, want)
+	}
+}
+
+func TestSharedTranscodeTrimDisablesJoin(t *testing.T) {
+	pr, pw := io.Pipe()
+	s := newSharedTranscode(0)
+	s.maxBuffered = 16
+	go s.pump(pr)
+
+	rd := s.attach()
+	if rd == nil {
+		t.Fatalf("expected reader to attach")
+	}
+	defer s.detach(rd)
+
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyzABCD") // 40 bytes
+	doneRead := make(chan []byte, 1)
+	go func() {
+		// Consume slowly enough in small pieces so trim triggers at least once.
+		var out bytes.Buffer
+		buf := make([]byte, 8)
+		for {
+			n, err := s.read(context.Background(), rd, buf)
+			if n > 0 {
+				out.Write(buf[:n])
+			}
+			if err != nil {
+				break
+			}
+		}
+		doneRead <- out.Bytes()
+	}()
+
+	// Write in two chunks >= maxBuffered so pump trims before appending the second.
+	if _, err := pw.Write(payload[:16]); err != nil {
+		t.Fatalf("write part 1: %v", err)
+	}
+	// Wait until the reader consumes at least some bytes from part 1.
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		s.mu.RLock()
-		ready := s.initReady && len(s.lastFragment) > 0
-		s.mu.RUnlock()
-		if ready {
+		s.mu.Lock()
+		pos := rd.pos
+		s.mu.Unlock()
+		if pos >= 16 {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	// Late-joining viewer should receive ftyp+moov init segment and latest complete fragment.
-	ch1, initSeg, frag1, err := s.subscribe(ctx)
-	if err != nil {
-		t.Fatalf("subscribe failed: %v", err)
+	if _, err := pw.Write(payload[16:32]); err != nil {
+		t.Fatalf("write part 2: %v", err)
 	}
-	defer s.unsubscribe(ch1)
-
-	wantInit := append(append([]byte{}, ftyp...), moov...)
-	if !bytes.Equal(initSeg, wantInit) {
-		t.Fatalf("unexpected init segment: got %x want %x", initSeg, wantInit)
-	}
-	wantFrag1 := append(append([]byte{}, moof1...), mdat1...)
-	if !bytes.Equal(frag1, wantFrag1) {
-		t.Fatalf("first viewer expected cached moof1+mdat1, got %x want %x", frag1, wantFrag1)
-	}
-
-	// A second late-joining viewer should get both init segment and latest complete fragment.
-	ch2, init2, frag2, err := s.subscribe(ctx)
-	if err != nil {
-		t.Fatalf("second subscribe failed: %v", err)
-	}
-	defer s.unsubscribe(ch2)
-
-	if !bytes.Equal(init2, wantInit) {
-		t.Fatalf("second viewer init mismatch")
-	}
-	if !bytes.Equal(frag2, wantFrag1) {
-		t.Fatalf("second viewer expected cached moof1+mdat1, got %x want %x", frag2, wantFrag1)
-	}
-
-	// Broadcast a live fragment and verify both subscribers receive it.
-	live := append(append([]byte{}, moof2...), mdat2...)
-	s.broadcast(live)
-
-	for i, ch := range []chan []byte{ch1, ch2} {
-		select {
-		case got := <-ch:
-			if !bytes.Equal(got, live) {
-				t.Fatalf("sub %d got %x want %x", i+1, got, live)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("sub %d timed out waiting for live chunk", i+1)
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		pos := rd.pos
+		s.mu.Unlock()
+		if pos >= 32 {
+			break
 		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := pw.Write(payload[32:]); err != nil {
+		t.Fatalf("write part 3: %v", err)
+	}
+	_ = pw.Close()
+
+	got := <-doneRead
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("reader got %q (%d bytes), want %q (%d bytes)", got, len(got), payload, len(payload))
+	}
+	if late := s.attach(); late != nil {
+		s.detach(late)
+		t.Fatalf("expected attach() to return nil after trimming")
+	}
+}
+
+func TestReadUnblocksOnContextCancel(t *testing.T) {
+	s := newSharedTranscode(0)
+	rd := s.attach()
+	if rd == nil {
+		t.Fatalf("expected reader to attach")
+	}
+	defer s.detach(rd)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopWake := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.cond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer stopWake()
+
+	errCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 16)
+		_, err := s.read(ctx, rd, buf)
+		errCh <- err
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatalf("expected non-nil error on canceled context")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("read did not unblock within 1s after context cancel")
 	}
 }
