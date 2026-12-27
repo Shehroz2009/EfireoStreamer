@@ -9,7 +9,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -45,6 +44,7 @@ type Server struct {
 	mux        *http.ServeMux
 	hasFFmpeg  bool
 	fileServer http.Handler
+	transcodes *transcodeHub
 }
 
 // New creates a configured HTTP streaming server.
@@ -57,9 +57,17 @@ func New(cfg Config) *Server {
 		mux:        http.NewServeMux(),
 		hasFFmpeg:  sysaudio.HasFFmpeg(),
 		fileServer: http.FileServer(http.FS(cfg.StaticFS)),
+		transcodes: newTranscodeHub(),
 	}
 	s.registerRoutes()
 	return s
+}
+
+// Close stops background shared transcoding processes.
+func (s *Server) Close() {
+	if s.transcodes != nil {
+		s.transcodes.Close()
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -579,26 +587,9 @@ func buildTranscodeArgs(track media.Track, startSec float64, quality player.Qual
 }
 
 func (s *Server) streamTranscodedTrack(w http.ResponseWriter, r *http.Request, track media.Track, startSec float64, quality player.Quality) {
-	ctx := r.Context()
-	args, contentType := buildTranscodeArgs(track, startSec, quality)
-
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-	w.Header().Set("Pragma", "no-cache")
-
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		http.Error(w, "transcode pipe error", http.StatusInternalServerError)
-		return
+	if err := s.transcodes.Serve(w, r, track, startSec, quality); err != nil {
+		http.Error(w, "failed to launch shared ffmpeg transcode", http.StatusInternalServerError)
 	}
-	if err := cmd.Start(); err != nil {
-		http.Error(w, "failed to launch ffmpeg transcode", http.StatusInternalServerError)
-		return
-	}
-
-	_, _ = io.Copy(w, stdout)
-	_ = cmd.Wait()
 }
 
 func (s *Server) handleLiveAudioAlias(w http.ResponseWriter, r *http.Request) {
