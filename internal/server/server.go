@@ -36,6 +36,7 @@ type Config struct {
 	ForceTranscode        bool
 	ChunkSeconds          float64
 	Port                  int
+	UseTLS                bool
 }
 
 // Server exposes the viewer UI, host studio, SSE state stream, and media endpoints.
@@ -45,6 +46,8 @@ type Server struct {
 	hasFFmpeg  bool
 	fileServer http.Handler
 	transcodes *transcodeHub
+	pinGuard   *pinGuard
+	coverCache *coverCacheStore
 }
 
 // New creates a configured HTTP streaming server.
@@ -58,6 +61,9 @@ func New(cfg Config) *Server {
 		hasFFmpeg:  sysaudio.HasFFmpeg(),
 		fileServer: http.FileServer(http.FS(cfg.StaticFS)),
 		transcodes: newTranscodeHub(),
+		// Brute-force protection: one wrong PIN entry blocks that IP for 5 seconds.
+		pinGuard:   newPinGuard(1, 5*time.Second),
+		coverCache: newCoverCacheStore(32),
 	}
 	s.registerRoutes()
 	return s
@@ -84,11 +90,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/control", s.handleControlPage)
+	s.mux.HandleFunc("/requests", s.handleRequestsPage)
 	s.mux.Handle("/assets/", http.StripPrefix("/assets/", s.fileServer))
+	s.mux.HandleFunc("/sw.js", s.handleServiceWorker)
+	s.mux.HandleFunc("/manifest.webmanifest", s.handleManifest)
+	s.mux.HandleFunc("/ws", s.handleWebSocket)
 
 	s.mux.HandleFunc("/api/whoami", s.handleWhoAmI)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
+	s.mux.HandleFunc("/api/speedtest", s.handleSpeedtest)
 	s.mux.HandleFunc("/api/media/", s.handleMedia)
 	s.mux.HandleFunc("/api/client/metadata", s.handleClientMetadata)
 	s.mux.HandleFunc("/api/client/name", s.handleClientName)
@@ -98,6 +109,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/host/viewers/permission", s.handleHostViewerPermission)
 	s.mux.HandleFunc("/api/host/viewers/revoke-all", s.handleHostRevokeAll)
 	s.mux.HandleFunc("/api/host/tokenless", s.handleHostTokenless)
+	s.mux.HandleFunc("/api/requests", s.handleRequestVote)
+	s.mux.HandleFunc("/api/host/requests", s.handleHostRequests)
+	s.mux.HandleFunc("/api/cover/", s.handleCover)
 
 	s.mux.HandleFunc("/stream/live.mp3", s.handleLiveMP3)
 	s.mux.HandleFunc("/stream/live.wav", s.handleLiveWAV)
@@ -135,6 +149,82 @@ func (s *Server) handleControlPage(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.serveEmbeddedHTML(w, "index.html")
+}
+
+func (s *Server) handleRequestsPage(w http.ResponseWriter, r *http.Request) {
+	if qToken := r.URL.Query().Get("token"); qToken != "" && s.validToken(qToken) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     tokenCookieName,
+			Value:    qToken,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   86400 * 7,
+		})
+	}
+	s.serveEmbeddedHTML(w, "requests.html")
+}
+
+var speedtestBuf = make([]byte, 64*1024)
+
+// handleSpeedtest streams N deterministic bytes so clients can measure LAN bandwidth on startup.
+func (s *Server) handleSpeedtest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	total := 512 * 1024
+	if raw := r.URL.Query().Get("bytes"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			total = n
+		}
+	}
+	if total < 64*1024 {
+		total = 64 * 1024
+	}
+	if total > 2*1024*1024 {
+		total = 2 * 1024 * 1024
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(total))
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
+	rem := total
+	for rem > 0 {
+		chunk := len(speedtestBuf)
+		if rem < chunk {
+			chunk = rem
+		}
+		if _, err := w.Write(speedtestBuf[:chunk]); err != nil {
+			return
+		}
+		rem -= chunk
+	}
+}
+
+// handleServiceWorker serves the PWA service worker from the root scope.
+func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
+	data, err := fs.ReadFile(s.cfg.StaticFS, "sw.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Service-Worker-Allowed", "/")
+	_, _ = w.Write(data)
+}
+
+// handleManifest serves the PWA web app manifest.
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	data, err := fs.ReadFile(s.cfg.StaticFS, "manifest.webmanifest")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
 }
 
 func (s *Server) serveEmbeddedHTML(w http.ResponseWriter, name string) {
@@ -215,7 +305,7 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		"canOpenControl":   canOpenControl,
 		"hasFFmpeg":        s.hasFFmpeg,
 		"mediaHlsEnabled":  snap.MediaHLSEnabled,
-		"lanUrls":          FormatLANURLs(s.cfg.Port),
+		"lanUrls":          FormatLANURLsScheme(urlScheme(s.cfg.UseTLS), s.cfg.Port),
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -742,6 +832,13 @@ func (s *Server) handleControlAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	ipKey := ClientIP(r.RemoteAddr)
+	if !s.pinGuard.allowed(ipKey) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": "Слишком много попыток. Ввод заблокирован на 5 секунд.",
+		})
+		return
+	}
 	var payload struct {
 		Token string `json:"token"`
 	}
@@ -750,9 +847,15 @@ func (s *Server) handleControlAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.validToken(strings.TrimSpace(payload.Token)) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Неверный токен управления"})
+		blockFor := s.pinGuard.failure(ipKey)
+		msg := "Неверный PIN управления"
+		if blockFor > 0 {
+			msg = "Неверный PIN. Ввод заблокирован на 5 секунд."
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msg})
 		return
 	}
+	s.pinGuard.success(ipKey)
 	http.SetCookie(w, &http.Cookie{
 		Name:     tokenCookieName,
 		Value:    strings.TrimSpace(payload.Token),
@@ -764,32 +867,19 @@ func (s *Server) handleControlAuth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "isHost": true})
 }
 
-func (s *Server) handleControlAction(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.canControlPlayback(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Нет доступа к управлению эфиром"})
-		return
-	}
+type controlActionReq struct {
+	Action   string  `json:"action"`
+	Position float64 `json:"position"`
+	Delta    float64 `json:"delta"`
+	TrackID  int     `json:"trackId"`
+	Enabled  *bool   `json:"enabled"`
+	Mode     string  `json:"mode"`
+	Rate     float64 `json:"rate"`
+	Volume   *int    `json:"volume"`
+	Quality  string  `json:"quality"`
+}
 
-	var req struct {
-		Action   string  `json:"action"`
-		Position float64 `json:"position"`
-		Delta    float64 `json:"delta"`
-		TrackID  int     `json:"trackId"`
-		Enabled  *bool   `json:"enabled"`
-		Mode     string  `json:"mode"`
-		Rate     float64 `json:"rate"`
-		Volume   *int    `json:"volume"`
-		Quality  string  `json:"quality"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-
+func (s *Server) applyControlAction(req controlActionReq) (player.Snapshot, string) {
 	var snap player.Snapshot
 	switch req.Action {
 	case "play":
@@ -843,19 +933,41 @@ func (s *Server) handleControlAction(w http.ResponseWriter, r *http.Request) {
 			if q, ok := player.ParseQuality(req.Quality); ok {
 				snap = s.cfg.Engine.SetQuality(q)
 			} else {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid quality preset"})
-				return
+				return snap, "invalid quality preset"
 			}
 		} else {
 			snap = s.cfg.Engine.CycleQuality()
 		}
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown action"})
-		return
+		return snap, "unknown action"
 	}
 
 	if s.cfg.Broadcaster != nil {
 		s.cfg.Broadcaster.SetPaused(!snap.Playing || snap.Muted)
+	}
+	return snap, ""
+}
+
+func (s *Server) handleControlAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.canControlPlayback(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Нет доступа к управлению эфиром"})
+		return
+	}
+
+	var req controlActionReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+
+	snap, errMsg := s.applyControlAction(req)
+	if errMsg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errMsg})
+		return
 	}
 
 	writeJSON(w, http.StatusOK, snap)
@@ -963,6 +1075,116 @@ func (s *Server) handleHostTokenless(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tokenlessGranted": snap.TokenlessGranted,
 	})
+}
+
+// handleRequestVote lets any viewer list requests (GET) or cast/toggle a like/dislike vote (POST).
+func (s *Server) handleRequestVote(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		clientID := s.extractClientID(r)
+		snap := s.cfg.Engine.Snapshot()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"requests":  snap.Requests,
+			"myVotes":   s.cfg.Engine.ClientVotes(clientID),
+			"viewers":   snap.Viewers,
+			"canManage": s.canControlPlayback(r),
+		})
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var payload struct {
+		TrackID int  `json:"trackId"`
+		Vote    *int `json:"vote"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&payload); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	clientID := s.extractClientID(r)
+	if clientID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "clientId required"})
+		return
+	}
+	voteVal := 1
+	if payload.Vote != nil {
+		voteVal = *payload.Vote
+	}
+	snap, ok := s.cfg.Engine.CastRequestVote(clientID, payload.TrackID, voteVal)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "track not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+// handleHostRequests lets the host or granted viewers manage track requests.
+func (s *Server) handleHostRequests(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.canControlPlayback(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Доступно только хосту и пользователям с правами управления"})
+		return
+	}
+	var payload struct {
+		Action  string `json:"action"`
+		TrackID int    `json:"trackId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&payload); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	switch payload.Action {
+	case "enqueue":
+		s.cfg.Engine.EnqueueRequestNext(payload.TrackID)
+	case "approve":
+		s.cfg.Engine.ApproveRequest(payload.TrackID)
+	case "reject":
+		s.cfg.Engine.ClearRequest(payload.TrackID)
+	case "clear":
+		s.cfg.Engine.ClearAllRequests()
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown action"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfg.Engine.Snapshot())
+}
+
+// handleCover serves embedded cover art for a track, with an in-memory cache.
+func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	idStr := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/cover/"), "/")
+	id, err := strconv.Atoi(idStr)
+	if err != nil {
+		http.Error(w, "invalid track id", http.StatusBadRequest)
+		return
+	}
+	track, ok := s.cfg.Engine.TrackByID(id)
+	if !ok || track.Path == "" {
+		http.NotFound(w, r)
+		return
+	}
+	data, mime, ok := s.coverCache.getOrLoad(track.Path, func() ([]byte, string, bool) {
+		return media.ExtractCover(track.Path)
+	})
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(data)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

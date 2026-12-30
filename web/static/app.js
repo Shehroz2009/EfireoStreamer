@@ -6,6 +6,7 @@
   const el = {
     layout: $("app-layout"),
     roleBadge: $("role-badge"),
+    navRequestsLink: $("nav-requests-link"),
     navModeLink: $("nav-mode-link"),
     viewerCount: $("viewer-count"),
     btnCopyLink: $("btn-copy-link"),
@@ -35,6 +36,13 @@
     iconVolOff: $("icon-vol-off"),
     localVolume: $("local-volume"),
     localQuality: $("local-quality"),
+    discCover: $("disc-cover"),
+    eqCard: $("eq-card"),
+    eqBands: $("eq-bands"),
+    btnEqReset: $("btn-eq-reset"),
+    requestsCard: $("requests-card"),
+    requestsList: $("requests-list"),
+    btnRequestsClear: $("btn-requests-clear"),
     timeDisplay: $("time-display"),
     btnResync: $("btn-resync"),
     btnTheater: $("btn-theater"),
@@ -160,15 +168,22 @@
     try { return localStorage.getItem("lanstream_local_quality") || "auto"; } catch (_e) { return "auto"; }
   }
 
+  const QUALITY_RANK = { original: 4, "720p": 3, "480p": 2, "360p": 1, audio: 0 };
+
   const clientId = getOrCreateClientId();
   let viewerName = loadViewerName();
-  let localQuality = loadLocalQuality();
+  let manualQuality = loadLocalQuality();
+  let autoCapQuality = "original";
+  let speedTestStarted = false;
+  let myVotes = {};
   let isHost = false;
   let canControl = false;
   let tokenlessGranted = false;
   let wasUnlockedOnControl = false;
   let permissionsInitialized = false;
   let activeEventSource = null;
+  let activeWS = null;
+  let wsConnected = false;
   let viewersCache = [];
   let hasFFmpeg = false;
   let mediaHlsEnabled = false;
@@ -322,6 +337,108 @@
   let wiredMediaElements = new WeakSet();
   let visPhase = 0;
 
+  // Локальный эквалайзер этого устройства (Web Audio; ничего устанавливать не нужно).
+  const EQ_BANDS = [
+    { key: "60", freq: 60, type: "lowshelf", label: "60 Гц" },
+    { key: "230", freq: 230, type: "peaking", label: "230 Гц" },
+    { key: "900", freq: 900, type: "peaking", label: "900 Гц" },
+    { key: "3500", freq: 3500, type: "peaking", label: "3.5 кГц" },
+    { key: "10000", freq: 10000, type: "highshelf", label: "10 кГц" },
+  ];
+  let eqNodes = [];
+  let eqGains = loadEqGains();
+
+  function loadEqGains() {
+    try {
+      const raw = JSON.parse(localStorage.getItem("lanstream_eq") || "{}");
+      const out = {};
+      for (const band of EQ_BANDS) {
+        const v = Number(raw && raw[band.key]);
+        out[band.key] = Number.isFinite(v) ? Math.max(-12, Math.min(12, v)) : 0;
+      }
+      return out;
+    } catch (_e) {
+      const out = {};
+      for (const band of EQ_BANDS) out[band.key] = 0;
+      return out;
+    }
+  }
+
+  function saveEqGains() {
+    try { localStorage.setItem("lanstream_eq", JSON.stringify(eqGains)); } catch (_e) {}
+  }
+
+  function ensureEqChain() {
+    if (!audioCtx || eqNodes.length) return;
+    let prev = null;
+    eqNodes = EQ_BANDS.map((band) => {
+      const f = audioCtx.createBiquadFilter();
+      f.type = band.type;
+      f.frequency.value = band.freq;
+      if (band.type === "peaking") f.Q.value = 0.9;
+      f.gain.value = eqGains[band.key] || 0;
+      if (prev) prev.connect(f);
+      prev = f;
+      return f;
+    });
+  }
+
+  function applyEqGains() {
+    if (!audioCtx) return;
+    ensureEqChain();
+    eqNodes.forEach((f, i) => {
+      const band = EQ_BANDS[i];
+      const g = eqGains[band.key] || 0;
+      try {
+        f.gain.setTargetAtTime(g, audioCtx.currentTime, 0.02);
+      } catch (_e) {
+        f.gain.value = g;
+      }
+    });
+  }
+
+  function buildEqUI() {
+    if (!el.eqBands) return;
+    el.eqBands.innerHTML = "";
+    EQ_BANDS.forEach((band) => {
+      const row = document.createElement("div");
+      row.className = "eq-band";
+
+      const label = document.createElement("span");
+      label.className = "eq-band-label";
+      label.textContent = band.label;
+
+      const input = document.createElement("input");
+      input.type = "range";
+      input.min = "-12";
+      input.max = "12";
+      input.step = "0.5";
+      input.value = String(eqGains[band.key] || 0);
+      input.className = "range-slider eq-band-slider";
+      input.setAttribute("aria-label", `Эквалайзер ${band.label}`);
+      syncSliderCSS(input);
+
+      const val = document.createElement("span");
+      val.className = "eq-band-val tabular";
+      const render = () => {
+        const g = Number(input.value);
+        val.textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)} dB`;
+        syncSliderCSS(input);
+      };
+      render();
+
+      input.addEventListener("input", () => {
+        eqGains[band.key] = Number(input.value);
+        saveEqGains();
+        applyEqGains();
+        render();
+      });
+
+      row.append(label, input, val);
+      el.eqBands.append(row);
+    });
+  }
+
   function syncSliderCSS(slider) {
     slider.style.setProperty("--attr-min", slider.min || "0");
     slider.style.setProperty("--attr-max", slider.max || "100");
@@ -346,10 +463,63 @@
     return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
   }
 
+  // Локальное качество с приоритетами:
+  // 1. Если пользователь вручную выбрал пресет (не "auto") — используется он (сервер его не перебивает).
+  // 2. В режиме "auto" берётся минимум между серверным качеством и лимитом авто-теста скорости:
+  //    если авто-тест выставил ниже — остаётся ниже; если выше — действует смена качества на сервере.
   function effectiveQuality() {
     if (!hasFFmpeg) return "original";
-    if (localQuality && localQuality !== "auto") return localQuality;
-    return (state && state.quality) ? state.quality : "original";
+    if (manualQuality && manualQuality !== "auto") {
+      return manualQuality;
+    }
+    const srvQ = (state && state.quality) ? state.quality : "original";
+    const srvRank = Object.prototype.hasOwnProperty.call(QUALITY_RANK, srvQ) ? QUALITY_RANK[srvQ] : 4;
+    const capRank = Object.prototype.hasOwnProperty.call(QUALITY_RANK, autoCapQuality) ? QUALITY_RANK[autoCapQuality] : 4;
+    return capRank < srvRank ? autoCapQuality : srvQ;
+  }
+
+  function updateAutoQualityLabel() {
+    if (!el.localQuality || !el.localQuality.options.length) return;
+    const autoOpt = el.localQuality.options[0];
+    if (!autoOpt || autoOpt.value !== "auto") return;
+    const capLabels = { original: "Ориг", "720p": "720p", "480p": "480p", "360p": "360p", audio: "Звук" };
+    if (autoCapQuality !== "original") {
+      autoOpt.textContent = `Авто (${capLabels[autoCapQuality] || autoCapQuality})`;
+    } else {
+      autoOpt.textContent = "Авто";
+    }
+  }
+
+  async function runSpeedAutoTest() {
+    if (speedTestStarted || !hasFFmpeg || !state || state.mode !== "media") return;
+    speedTestStarted = true;
+    const testBytes = 524288;
+    const t0 = (window.performance && typeof performance.now === "function") ? performance.now() : Date.now();
+    try {
+      const res = await fetch(`/api/speedtest?bytes=${testBytes}&t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const buf = await res.arrayBuffer();
+      const t1 = (window.performance && typeof performance.now === "function") ? performance.now() : Date.now();
+      const dtSec = Math.max(0.005, (t1 - t0) / 1000);
+      const mbps = (buf.byteLength * 8) / (dtSec * 1e6);
+
+      let nextCap = "original";
+      if (mbps >= 8) nextCap = "original";
+      else if (mbps >= 3.5) nextCap = "720p";
+      else if (mbps >= 1.8) nextCap = "480p";
+      else if (mbps >= 0.9) nextCap = "360p";
+      else nextCap = "audio";
+
+      const prevEff = effectiveQuality();
+      autoCapQuality = nextCap;
+      updateAutoQualityLabel();
+      const nextEff = effectiveQuality();
+      if (prevEff !== nextEff) {
+        renderUI();
+        syncMediaPlayback(true);
+        showToast(`Авто-тест скорости (${mbps.toFixed(1)} Мбит/с): качество ${nextEff}`);
+      }
+    } catch (_e) {}
   }
 
   function activeMediaEl() {
@@ -408,7 +578,14 @@
       }
       if (!wiredMediaElements.has(mediaEl)) {
         const src = audioCtx.createMediaElementSource(mediaEl);
-        src.connect(analyser);
+        ensureEqChain();
+        // Цепочка: source → эквалайзер → анализатор → выход
+        if (eqNodes.length) {
+          src.connect(eqNodes[0]);
+          eqNodes[eqNodes.length - 1].connect(analyser);
+        } else {
+          src.connect(analyser);
+        }
         analyser.connect(audioCtx.destination);
         wiredMediaElements.add(mediaEl);
       }
@@ -425,6 +602,43 @@
     } catch (_e) {
       el.joinOverlay.hidden = false;
     }
+  }
+
+  // Обложка текущего трека: грузим /api/cover/<id>; при 404 скрываем и показываем монограмму.
+  let coverTrackID = null;
+  let coverObjectURL = "";
+
+  function updateDiscCover(track) {
+    if (!el.discCover) return;
+    const nextID = track ? track.id : null;
+    if (nextID === coverTrackID) return;
+    coverTrackID = nextID;
+
+    if (coverObjectURL) {
+      try { URL.revokeObjectURL(coverObjectURL); } catch (_e) {}
+      coverObjectURL = "";
+    }
+    el.discCover.hidden = true;
+    el.discCover.removeAttribute("src");
+    if (nextID === null) return;
+
+    fetch(`/api/cover/${nextID}`, { cache: "force-cache" })
+      .then((res) => {
+        if (!res.ok) throw new Error("no cover");
+        return res.blob();
+      })
+      .then((blob) => {
+        if (coverTrackID !== nextID) return; // трек уже сменился
+        if (coverObjectURL) {
+          try { URL.revokeObjectURL(coverObjectURL); } catch (_e) {}
+        }
+        coverObjectURL = URL.createObjectURL(blob);
+        el.discCover.src = coverObjectURL;
+        el.discCover.hidden = false;
+      })
+      .catch(() => {
+        // Нет обложки — остаётся монограмма
+      });
   }
 
   function makeMonogram(title) {
@@ -653,12 +867,15 @@
         el.trackKindTag.textContent = track.kind === "video" ? "VIDEO" : "AUDIO";
         el.discMonogram.textContent = makeMonogram(track.title);
         el.stageSubtitle.textContent = track.artist || track.fileName;
+        updateDiscCover(track);
       } else {
         el.trackTitle.textContent = "Плейлист пуст";
         el.trackArtist.textContent = "";
         el.trackKindTag.textContent = "EMPTY";
+        updateDiscCover(null);
       }
       renderQueue();
+      renderRequests();
     }
 
     // Host control state
@@ -682,8 +899,14 @@
     el.qualitySelect.title = hasFFmpeg
       ? "Качество трансляции по умолчанию для всех зрителей"
       : "Установите ffmpeg на сервере для снижения качества";
-    el.localQuality.hidden = !hasFFmpeg || state.mode === "system-audio";
-    el.localQuality.value = localQuality;
+    if (el.localQuality) {
+      el.localQuality.hidden = !hasFFmpeg || state.mode === "system-audio";
+      el.localQuality.value = manualQuality || "auto";
+      updateAutoQualityLabel();
+    }
+    if (el.eqCard) {
+      el.eqCard.hidden = state.mode === "system-audio";
+    }
 
     const effQ = effectiveQuality();
     const qualityNames = { "720p": "720p", "480p": "480p", "360p": "360p", audio: "ТОЛЬКО ЗВУК" };
@@ -761,6 +984,7 @@
     el.queueSummary.textContent = `Трек ${posNum} из ${total}`;
 
     const q = queueFilter.trim().toLowerCase();
+    const votesByTrack = votesByTrackMap();
     const frag = document.createDocumentFragment();
 
     state.queue.forEach((item, idx) => {
@@ -771,10 +995,13 @@
 
       const isActive = state.currentTrack && item.id === state.currentTrack.id;
       const canClick = hasActiveControls();
-      const node = document.createElement(canClick ? "button" : "div");
-      if (canClick) node.type = "button";
-      node.className = `queue-item${isActive ? " active" : ""}${canClick ? " clickable" : ""}`;
-      node.setAttribute("role", "listitem");
+      const row = document.createElement("div");
+      row.className = `queue-item${isActive ? " active" : ""}`;
+      row.setAttribute("role", "listitem");
+
+      const mainNode = document.createElement(canClick ? "button" : "div");
+      if (canClick) mainNode.type = "button";
+      mainNode.className = `queue-main${canClick ? " clickable" : ""}`;
 
       const idxSpan = document.createElement("span");
       idxSpan.className = "queue-idx tabular";
@@ -797,16 +1024,106 @@
       durSpan.className = "queue-dur tabular";
       durSpan.textContent = item.duration > 0 ? formatTime(item.duration) : "--:--";
 
-      node.append(idxSpan, textWrap, durSpan);
-
+      mainNode.append(idxSpan, textWrap, durSpan);
       if (canClick) {
-        node.addEventListener("click", () => sendControl("select", { trackId: item.id }));
+        mainNode.addEventListener("click", () => sendControl("select", { trackId: item.id }));
       }
-      frag.append(node);
+
+      // Голосование за трек: 👍 +1 / 👎 −1 (вне <button>, корректная вёрстка)
+      const reqInfo = votesByTrack.get(item.id);
+      const score = reqInfo ? (typeof reqInfo.score === "number" ? reqInfo.score : (reqInfo.votes || 0)) : 0;
+      const mine = myVotes[item.id] || 0;
+
+      const voteWrap = document.createElement("div");
+      voteWrap.className = "queue-votes";
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = `queue-vote-btn${mine === 1 ? " is-up" : ""}`;
+      upBtn.title = "Нравится (+1 балл)";
+      upBtn.setAttribute("aria-label", `Лайк за трек ${item.title}`);
+      upBtn.textContent = "👍";
+      upBtn.addEventListener("click", () => castTrackVote(item.id, 1));
+
+      const scoreSpan = document.createElement("span");
+      scoreSpan.className = `queue-score tabular${score > 0 ? " pos" : (score < 0 ? " neg" : "")}`;
+      scoreSpan.textContent = score > 0 ? `+${score}` : String(score);
+
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = `queue-vote-btn${mine === -1 ? " is-down" : ""}`;
+      downBtn.title = "Не нравится (−1 балл)";
+      downBtn.setAttribute("aria-label", `Дизлайк за трек ${item.title}`);
+      downBtn.textContent = "👎";
+      downBtn.addEventListener("click", () => castTrackVote(item.id, -1));
+
+      voteWrap.append(upBtn, scoreSpan, downBtn);
+      row.append(mainNode, voteWrap);
+      frag.append(row);
     });
 
     el.queueList.innerHTML = "";
     el.queueList.append(frag);
+  }
+
+  function votesByTrackMap() {
+    const map = new Map();
+    const list = (state && Array.isArray(state.requests)) ? state.requests : [];
+    for (const req of list) {
+      if (req && typeof req.trackId === "number") map.set(req.trackId, req);
+    }
+    return map;
+  }
+
+  async function castTrackVote(trackId, vote) {
+    const prev = myVotes[trackId] || 0;
+    const nextMine = prev === vote ? 0 : vote;
+    try {
+      const res = await fetch("/api/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Client-Id": clientId },
+        body: JSON.stringify({ trackId, vote }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "Не удалось отправить голос");
+        return;
+      }
+      if (nextMine === 0) {
+        delete myVotes[trackId];
+      } else {
+        myVotes[trackId] = nextMine;
+      }
+      const snap = await res.json();
+      applySnapshot(snap);
+    } catch (_e) {
+      showToast("Ошибка связи с сервером");
+    }
+  }
+
+  async function loadMyVotes() {
+    try {
+      const res = await fetch(`/api/requests?clientId=${encodeURIComponent(clientId)}&t=${Date.now()}`, {
+        headers: { "X-Client-Id": clientId },
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.myVotes && typeof data.myVotes === "object") {
+        myVotes = data.myVotes;
+        renderQueue();
+      }
+    } catch (_e) {}
+  }
+
+  function renderRequests() {
+    if (!el.navRequestsLink) return;
+    const list = (state && Array.isArray(state.requests)) ? state.requests : [];
+    const allowed = hasActiveControls();
+    el.navRequestsLink.hidden = !allowed;
+    if (allowed) {
+      el.navRequestsLink.textContent = list.length > 0 ? `Голосование (${list.length})` : "Голосование";
+    }
   }
 
   function updateClockDisplays() {
@@ -1052,6 +1369,86 @@
         applySnapshot(snap);
       }
     } catch (_e) {}
+  }
+
+  function connectRealtime() {
+    if (activeWS) {
+      try { activeWS.close(); } catch (_e) {}
+      activeWS = null;
+      wsConnected = false;
+    }
+    if (activeEventSource) {
+      activeEventSource.close();
+      activeEventSource = null;
+      sseConnected = false;
+    }
+
+    if (typeof WebSocket === "undefined") {
+      connectSSE();
+      return;
+    }
+
+    const params = new URLSearchParams();
+    params.set("clientId", clientId);
+    if (isControlRoute && isHost) {
+      params.set("role", "host");
+      if (queryToken) params.set("token", queryToken);
+    } else if (viewerName) {
+      params.set("name", viewerName);
+    }
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/ws?${params.toString()}`;
+    let opened = false;
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (_e) {
+      connectSSE();
+      return;
+    }
+    activeWS = ws;
+
+    ws.onopen = () => {
+      opened = true;
+      wsConnected = true;
+      sseConnected = true;
+      lastServerSignalMs = Date.now();
+      el.connectionPill.hidden = true;
+    };
+
+    ws.onmessage = (ev) => {
+      lastServerSignalMs = Date.now();
+      el.connectionPill.hidden = true;
+      try {
+        const msg = JSON.parse(ev.data);
+        if (!msg || !msg.type) return;
+        if (msg.type === "state" && msg.data) {
+          applySnapshot(msg.data);
+        } else if (msg.type === "permissions" && msg.data) {
+          handlePermissionUpdate(msg.data);
+        } else if (msg.type === "viewers" && msg.data) {
+          renderViewers(msg.data);
+        } else if (msg.type === "ping" && msg.data && msg.data.serverTimeMs) {
+          serverOffsetMs = msg.data.serverTimeMs - Date.now();
+        }
+      } catch (_e) {}
+    };
+
+    ws.onerror = () => {
+      wsConnected = false;
+    };
+
+    ws.onclose = () => {
+      wsConnected = false;
+      if (activeWS === ws) activeWS = null;
+      if (!opened) {
+        connectSSE();
+      } else {
+        sseConnected = false;
+        el.connectionPill.hidden = false;
+      }
+    };
   }
 
   function connectSSE() {
@@ -1357,18 +1754,38 @@
     });
 
     el.qualitySelect.addEventListener("change", () => {
+      // Контроллер, меняющий общее качество сервера, сбрасывает свой ручной оверрайд в "auto",
+      // чтобы изменение сразу отобразилось и у него самого.
+      manualQuality = "auto";
+      try { localStorage.setItem("lanstream_local_quality", "auto"); } catch (_e) {}
+      if (el.localQuality) {
+        el.localQuality.value = "auto";
+        updateAutoQualityLabel();
+      }
       sendControl("quality", { quality: el.qualitySelect.value });
     });
 
-    el.localQuality.addEventListener("change", () => {
-      localQuality = el.localQuality.value || "auto";
-      try { localStorage.setItem("lanstream_local_quality", localQuality); } catch (_e) {}
-      renderUI();
-      syncMediaPlayback(true);
-      const selectedOpt = el.localQuality.options[el.localQuality.selectedIndex];
-      const label = (selectedOpt && selectedOpt.textContent) ? selectedOpt.textContent : localQuality;
-      showToast(`Качество на этом устройстве: ${label}`);
-    });
+    if (el.localQuality) {
+      el.localQuality.addEventListener("change", () => {
+        manualQuality = el.localQuality.value || "auto";
+        try { localStorage.setItem("lanstream_local_quality", manualQuality); } catch (_e) {}
+        renderUI();
+        syncMediaPlayback(true);
+        const selOpt = el.localQuality.options[el.localQuality.selectedIndex];
+        const label = (selOpt && selOpt.textContent) ? selOpt.textContent : manualQuality;
+        showToast(`Локальное качество: ${label}`);
+      });
+    }
+
+    if (el.btnEqReset) {
+      el.btnEqReset.addEventListener("click", () => {
+        for (const band of EQ_BANDS) eqGains[band.key] = 0;
+        saveEqGains();
+        applyEqGains();
+        buildEqUI();
+        showToast("Эквалайзер сброшен");
+      });
+    }
 
     el.ctrlServerMute.addEventListener("click", () => {
       sendControl("mute");
@@ -1621,6 +2038,7 @@
       document.title = "LANStream — Прямой эфир";
     }
     el.playerTransport.hidden = !hasActiveControls();
+    renderRequests();
     bindMediaSessionHandlers();
   }
 
@@ -1638,7 +2056,17 @@
     syncSliderCSS(el.hostVolume);
     setupToolbarFallback();
     setupSwitchFallback();
+    buildEqUI();
     wireEvents();
+
+    if (el.btnRequestsClear) {
+      el.btnRequestsClear.addEventListener("click", () => hostRequestAction("clear", 0));
+    }
+
+    // PWA: регистрируем service worker (только на https или localhost — иначе браузер запретит)
+    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
 
     try {
       const notice = sessionStorage.getItem("lanstream_notice");
@@ -1671,10 +2099,12 @@
 
     updateHostVisibility();
     await fetchState();
+    loadMyVotes();
+    runSpeedAutoTest();
     if (isHost && isControlRoute) {
       fetchHostViewers();
     }
-    connectSSE();
+    connectRealtime();
 
     setInterval(updateClockDisplays, 500);
     setInterval(() => {
@@ -1683,7 +2113,7 @@
         fetchState();
         if (isHost && isControlRoute) fetchHostViewers();
         if (staleMs > 12500) {
-          connectSSE();
+          connectRealtime();
         }
       }
       if (state && state.playing && state.mode === "media" && userUnlocked) {
@@ -1695,7 +2125,7 @@
       fetchState();
       if (isHost && isControlRoute) fetchHostViewers();
       if (!sseConnected || Date.now() - lastServerSignalMs > 8000) {
-        connectSSE();
+        connectRealtime();
       }
     };
     document.addEventListener("visibilitychange", () => {

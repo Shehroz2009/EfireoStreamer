@@ -6,7 +6,7 @@ Cross-platform local network live streaming server for audio, video, and real-ti
 
 Anyone on your LAN opens the link in a browser (desktop, Android, iPhone/iPad) and joins a **synchronized live broadcast**, just like a YouTube livestream: seeing what is currently playing, the upcoming queue, and the live viewer count. Playback is controlled from the server side — directly in the **terminal** (instant single-keypress hotkeys on Windows, macOS, Linux, and Termux) or through the **`/control` web studio**.
 
-## Features (v1.3.1)
+## Features (v1.4.0)
 
 - **Two broadcast modes:**
   - **Local Media Broadcast:** pass a file, directory (recursive), or playlist (`.m3u`, `.m3u8` with `#EXTINF` titles and nested directories, `.pls`, `.json`, `.txt`). Supports audio (`.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.wma`, `.aiff`, `.weba`) and video (`.mp4`, `.m4v`, `.webm`, `.mov`, `.mkv`, `.avi`, `.ts`, `.flv`, `.wmv`, `.3gp`, `.mpg`, `.mpeg`, `.mts`, `.m2ts`).
@@ -62,10 +62,24 @@ go run ./cmd/lanstream --list-devices
 | `--audio-device` | — | Device from `--list-devices` or a FIFO pipe (`pipe:<path>`) |
 | `--audio-format` | — | Explicit FFmpeg input format (`pulse`, `alsa`, `avfoundation`, `dshow`) |
 | `--hls` | `false` | Enable live HLS (`/hls/live.m3u8`) for local media (requires FFmpeg) |
-| `--tokenless-granted` | `false` | Allow granted viewers into `/control` without a token on startup |
-| `--require-token-local` | `false` | Require the host token even from the server machine itself |
+| `--pin` | (random 8-digit) | Numeric PIN for `/control` access; wrong entry locks input for 5s |
+| `--tls` | `false` | Serve HTTPS with a self-signed certificate (needed for PWA/service worker on LAN devices) |
+| `--config` | — | Optional JSON config file; explicit CLI flags always win over it |
+| `--tokenless-granted` | `false` | Allow granted viewers into `/control` without a PIN on startup |
+| `--require-token-local` | `false` | Require the host PIN even from the server machine itself |
 | `--chunk-seconds` | `5.0` | HTTP Range chunk duration in seconds |
 | `--volume` / `--quality` | `100` / `original` | Initial broadcast master volume and quality preset |
+
+### New in v1.4
+
+- **Track requests & voting:** any viewer can 👍-vote for tracks in the queue; the host sees a ranked "Viewer requests" panel in `/control` and can play or dismiss any request instantly for everyone.
+- **8-digit numeric PIN** for `/control` (replaces the long random token), with a 5-second input lockout after a wrong entry (brute-force protection).
+- **Optional HTTPS** (`--tls`) with an auto-generated, cached self-signed certificate — enables PWA installation and service workers on LAN devices.
+- **Optional JSON config** (`--config file.json`): any subset of flags; command-line flags take precedence.
+- **Embedded cover art:** pure-Go extraction of ID3v2 APIC / MP4 `covr` / FLAC PICTURE images, served at `/api/cover/<id>` and shown on the disc.
+- **Local 5-band equalizer** (Web Audio) in the viewer UI — per-device, no server changes, nothing to install.
+- **PWA support:** installable app shell with offline caching of static assets (live streams and API are never cached).
+- **Quality is now server-authoritative:** the per-device quality override was removed so every control action syncs to all clients with no drift.
 
 ### Build Binaries for All Platforms
 

@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#ff3b30">
+  <title>LANStream — Голосование</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff3b30'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <style>
+    .req-page {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 20px 16px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .req-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .req-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .req-head h1 {
+      margin: 0;
+      font-size: 1.25rem;
+    }
+    .req-sub {
+      margin: 4px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .req-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .req-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .req-info {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      flex: 1 1 220px;
+    }
+    .req-title {
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .req-meta {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .req-score {
+      font-weight: 700;
+      font-size: 1.05rem;
+      min-width: 48px;
+      text-align: center;
+      padding: 4px 8px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .req-score.pos { color: #34c759; }
+    .req-score.neg { color: #ff453a; }
+    .req-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .req-empty {
+      margin: 0;
+      padding: 24px 8px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <a href="/" class="brand" aria-label="LANStream главная">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path>
+            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"></path>
+            <circle cx="12" cy="12" r="2" fill="currentColor"></circle>
+            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"></path>
+            <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path>
+          </svg>
+        </span>
+        <span class="brand-name">LANStream</span>
+      </a>
+      <span class="role-badge">Голосование</span>
+    </div>
+    <div class="topbar-right">
+      <div class="viewer-pill" title="Зрителей в эфире">
+        <span id="viewer-count" class="tabular">0</span>
+      </div>
+      <a href="/" class="header-btn header-btn-subtle">Эфир</a>
+      <a id="nav-control-link" href="/control" class="header-btn header-btn-subtle" hidden>Пульт</a>
+    </div>
+  </header>
+
+  <main class="req-page">
+    <section id="denied-card" class="req-card" hidden>
+      <h1>Доступ ограничен</h1>
+      <p class="req-sub">Эта страница доступна только хосту сервера и зрителям с выданным правом управления.</p>
+      <div class="req-actions">
+        <a href="/" class="primary-btn" style="text-decoration:none;display:inline-flex;align-items:center;">Вернуться в эфир</a>
+        <a href="/control" class="header-btn" style="text-decoration:none;">Вход для хоста</a>
+      </div>
+    </section>
+
+    <section id="main-card" class="req-card" hidden>
+      <div class="req-head">
+        <div>
+          <h1>Лист голосования</h1>
+          <p id="threshold-info" class="req-sub">Сортировка по баллам (👍 +1, 👎 −1). Автоудаление при пороге −60% от зрителей.</p>
+        </div>
+        <button type="button" id="btn-clear-all" class="header-btn revoke-all-btn">Очистить всё</button>
+      </div>
+      <div id="req-list" class="req-list" role="list"></div>
+    </section>
+  </main>
+
+  <p id="req-toast" class="toast" role="status" aria-live="polite"></p>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function $(id) { return document.getElementById(id); }
+
+      var clientId = "";
+      try { clientId = localStorage.getItem("lanstream_client_id") || ""; } catch (_e) {}
+      var urlParams = new URLSearchParams(window.location.search);
+      var queryToken = urlParams.get("token") || "";
+
+      var viewerCountEl = $("viewer-count");
+      var navControlLink = $("nav-control-link");
+      var deniedCard = $("denied-card");
+      var mainCard = $("main-card");
+      var thresholdInfo = $("threshold-info");
+      var reqList = $("req-list");
+      var btnClearAll = $("btn-clear-all");
+      var toastEl = $("req-toast");
+      var toastTimer = null;
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toastEl.classList.remove("visible"); }, 2200);
+      }
+
+      function authHeaders() {
+        var h = { "Content-Type": "application/json" };
+        if (clientId) h["X-Client-Id"] = clientId;
+        if (queryToken) h["X-Control-Token"] = queryToken;
+        return h;
+      }
+
+      function postAction(action, trackId) {
+        var body = { action: action };
+        if (typeof trackId === "number") body.trackId = trackId;
+        return fetch("/api/host/requests", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(body)
+        }).then(function (res) {
+          if (!res.ok) {
+            return res.json().catch(function () { return {}; }).then(function (err) {
+              showToast((err && err.error) ? err.error : "Ошибка доступа");
+            });
+          }
+          return res.json().then(function (snap) {
+            renderSnapshot(snap);
+            if (action === "enqueue") showToast("Трек добавлен следующим в плейлист");
+            else if (action === "approve") showToast("Трек запущен");
+            else if (action === "reject") showToast("Заявка удалена");
+            else if (action === "clear") showToast("Список очищен");
+          });
+        }).catch(function () {
+          showToast("Ошибка связи с сервером");
+        });
+      }
+
+      function renderSnapshot(snap) {
+        if (!snap) return;
+        var viewers = snap.viewers || 0;
+        viewerCountEl.textContent = String(viewers);
+        var activeV = viewers < 1 ? 1 : viewers;
+        var thr = Math.ceil(0.6 * activeV);
+        thresholdInfo.textContent = "Сортировка по баллам (👍 +1, 👎 −1). Автоудаление при −" + thr + " (60% от " + activeV + " зрит.).";
+
+        var list = Array.isArray(snap.requests) ? snap.requests : [];
+        btnClearAll.hidden = list.length === 0;
+        reqList.innerHTML = "";
+        if (list.length === 0) {
+          var empty = document.createElement("p");
+          empty.className = "req-empty";
+          empty.textContent = "Пока нет заявок. Зрители могут голосовать 👍/👎 за треки в очереди.";
+          reqList.appendChild(empty);
+          return;
+        }
+
+        for (var i = 0; i < list.length; i++) {
+          (function (item) {
+            var score = typeof item.score === "number" ? item.score : (item.votes || 0);
+            var likes = typeof item.likes === "number" ? item.likes : 0;
+            var dislikes = typeof item.dislikes === "number" ? item.dislikes : 0;
+
+            var row = document.createElement("div");
+            row.className = "req-row";
+            row.setAttribute("role", "listitem");
+
+            var scoreEl = document.createElement("div");
+            scoreEl.className = "req-score tabular" + (score > 0 ? " pos" : (score < 0 ? " neg" : ""));
+            scoreEl.textContent = score > 0 ? ("+" + score) : String(score);
+
+            var info = document.createElement("div");
+            info.className = "req-info";
+            var title = document.createElement("div");
+            title.className = "req-title";
+            title.textContent = item.title || ("Трек #" + item.trackId);
+            var meta = document.createElement("div");
+            meta.className = "req-meta tabular";
+            meta.textContent = (item.artist ? (item.artist + " • ") : "") + "👍 " + likes + "  👎 " + dislikes;
+            info.appendChild(title);
+            info.appendChild(meta);
+
+            var actions = document.createElement("div");
+            actions.className = "req-actions";
+
+            var enqBtn = document.createElement("button");
+            enqBtn.type = "button";
+            enqBtn.className = "primary-btn";
+            enqBtn.textContent = "В плейлист";
+            enqBtn.addEventListener("click", function () { postAction("enqueue", item.trackId); });
+
+            var playBtn = document.createElement("button");
+            playBtn.type = "button";
+            playBtn.className = "header-btn";
+            playBtn.textContent = "Играть";
+            playBtn.addEventListener("click", function () { postAction("approve", item.trackId); });
+
+            var delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "header-btn revoke-all-btn";
+            delBtn.textContent = "Удалить";
+            delBtn.addEventListener("click", function () { postAction("reject", item.trackId); });
+
+            actions.appendChild(enqBtn);
+            actions.appendChild(playBtn);
+            actions.appendChild(delBtn);
+
+            row.appendChild(scoreEl);
+            row.appendChild(info);
+            row.appendChild(actions);
+            reqList.appendChild(row);
+          })(list[i]);
+        }
+      }
+
+      function fetchState() {
+        return fetch("/api/state?t=" + Date.now(), { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (snap) { if (snap) renderSnapshot(snap); })
+          .catch(function () {});
+      }
+
+      function connectSSEFallback() {
+        var p = new URLSearchParams();
+        if (clientId) p.set("clientId", clientId);
+        if (queryToken) p.set("token", queryToken);
+        var es = new EventSource("/api/events?" + p.toString());
+        es.addEventListener("state", function (ev) {
+          try { renderSnapshot(JSON.parse(ev.data)); } catch (_e) {}
+        });
+      }
+
+      function connectRealtime() {
+        if (typeof WebSocket === "undefined") {
+          connectSSEFallback();
+          return;
+        }
+        var proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        var p = new URLSearchParams();
+        if (clientId) p.set("clientId", clientId);
+        if (queryToken) p.set("token", queryToken);
+        var ws;
+        var opened = false;
+        try {
+          ws = new WebSocket(proto + "//" + window.location.host + "/ws?" + p.toString());
+        } catch (_e) {
+          connectSSEFallback();
+          return;
+        }
+        ws.onopen = function () { opened = true; };
+        ws.onmessage = function (ev) {
+          try {
+            var msg = JSON.parse(ev.data);
+            if (msg && msg.type === "state" && msg.data) {
+              renderSnapshot(msg.data);
+            }
+          } catch (_e) {}
+        };
+        ws.onclose = function () {
+          if (!opened) {
+            connectSSEFallback();
+          } else {
+            setTimeout(connectRealtime, 2500);
+          }
+        };
+      }
+
+      btnClearAll.addEventListener("click", function () { postAction("clear"); });
+
+      var whoParams = new URLSearchParams();
+      if (clientId) whoParams.set("clientId", clientId);
+      if (queryToken) whoParams.set("token", queryToken);
+      fetch("/api/whoami?" + whoParams.toString(), { headers: authHeaders() })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (info) {
+          var allowed = Boolean(info && (info.isHost || info.canControl));
+          if (info && (info.isHost || info.canOpenControl)) {
+            navControlLink.hidden = false;
+          }
+          if (!allowed) {
+            deniedCard.hidden = false;
+            mainCard.hidden = true;
+            return;
+          }
+          deniedCard.hidden = true;
+          mainCard.hidden = false;
+          fetchState();
+          connectRealtime();
+        })
+        .catch(function () {
+          deniedCard.hidden = false;
+        });
+    })();
+  </script>
+</body>
+</html>

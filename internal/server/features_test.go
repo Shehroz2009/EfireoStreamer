@@ -1,0 +1,376 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha1"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"lanstream/internal/media"
+	"lanstream/internal/player"
+	"lanstream/web"
+)
+
+func newTestServer(t *testing.T) *Server {
+	t.Helper()
+	eng := player.NewEngine(player.Config{
+		Mode: player.ModeMedia,
+		Tracks: []media.Track{
+			{ID: 0, Title: "Track A", Kind: media.KindAudio, Duration: 120},
+			{ID: 1, Title: "Track B", Kind: media.KindAudio, Duration: 120},
+		},
+		AutoPlay: true,
+	})
+	t.Cleanup(eng.Close)
+	srv := New(Config{
+		Engine:                eng,
+		StaticFS:              web.StaticFS(),
+		HostToken:             "12345678",
+		AllowLocalhostControl: true,
+		Port:                  8080,
+	})
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestTrackRequestVoting(t *testing.T) {
+	srv := newTestServer(t)
+
+	post := func(path, body, remoteAddr, clientID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
+		req.RemoteAddr = remoteAddr
+		if clientID != "" {
+			req.Header.Set("X-Client-Id", clientID)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Two viewers vote for track 0; one votes for track 1.
+	for _, clientID := range []string{"voter-1", "voter-2"} {
+		rec := post("/api/requests", `{"trackId":0}`, "198.51.100.7:1234", clientID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+	}
+	rec := post("/api/requests", `{"trackId":1}`, "198.51.100.8:1234", "voter-3")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+
+	// Votes must appear in the public snapshot.
+	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	var snap player.Snapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	votes := map[int]int{}
+	for _, r := range snap.Requests {
+		votes[r.TrackID] = r.Votes
+	}
+	if votes[0] != 2 || votes[1] != 1 {
+		t.Fatalf("expected votes {0:2, 1:1}, got %+v", votes)
+	}
+
+	// Unknown track must be rejected.
+	rec = post("/api/requests", `{"trackId":999}`, "198.51.100.9:1234", "voter-4")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown track, got %d", rec.Code)
+	}
+
+	// Host approve plays the track for everyone.
+	rec = post("/api/host/requests", `{"action":"approve","trackId":1}`, "127.0.0.1:5", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for host approve, got %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.CurrentTrack == nil || snap.CurrentTrack.ID != 1 {
+		t.Fatalf("expected track 1 to be playing after approve, got %+v", snap.CurrentTrack)
+	}
+
+	// Non-host must not manage requests.
+	rec = post("/api/host/requests", `{"action":"clear","trackId":0}`, "198.51.100.9:1234", "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-host request management, got %d", rec.Code)
+	}
+}
+
+func TestPinBruteForceLockout(t *testing.T) {
+	srv := newTestServer(t)
+
+	auth := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/control/auth", bytes.NewBufferString(body))
+		req.RemoteAddr = "203.0.113.5:40000"
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Wrong PIN -> 401, and immediately blocks further attempts for 5s.
+	rec := auth(`{"token":"00000000"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong PIN, got %d", rec.Code)
+	}
+	rec = auth(`{"token":"12345678"}`)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after wrong PIN, got %d", rec.Code)
+	}
+
+	// Correct PIN from a different IP is not affected.
+	req := httptest.NewRequest(http.MethodPost, "/api/control/auth", bytes.NewBufferString(`{"token":"12345678"}`))
+	req.RemoteAddr = "203.0.113.6:40001"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for correct PIN from another IP, got %d", rec.Code)
+	}
+}
+
+func TestCoverEndpoint404ForUnknownTrack(t *testing.T) {
+	srv := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/cover/999", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown track cover, got %d", rec.Code)
+	}
+}
+
+func TestManifestAndServiceWorkerServed(t *testing.T) {
+	srv := newTestServer(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("LANStream")) {
+		t.Fatalf("expected manifest, got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/sw.js", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/javascript; charset=utf-8" {
+		t.Fatalf("expected sw.js, got code=%d type=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/requests", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("Лист голосования")) {
+		t.Fatalf("expected /requests page, got code=%d", rec.Code)
+	}
+}
+
+func TestGrantedViewerCanManageRequests(t *testing.T) {
+	eng := player.NewEngine(player.Config{
+		Mode: player.ModeMedia,
+		Tracks: []media.Track{
+			{ID: 0, Title: "A", Kind: media.KindAudio, Duration: 100},
+			{ID: 1, Title: "B", Kind: media.KindAudio, Duration: 100},
+			{ID: 2, Title: "C", Kind: media.KindAudio, Duration: 100},
+		},
+		AutoPlay: true,
+	})
+	defer eng.Close()
+	eng.SetViewerControl("granted-1", true)
+
+	srv := New(Config{
+		Engine:                eng,
+		StaticFS:              web.StaticFS(),
+		HostToken:             "12345678",
+		AllowLocalhostControl: true,
+		Port:                  8080,
+	})
+	defer srv.Close()
+
+	// Create a request for track 2
+	req := httptest.NewRequest(http.MethodPost, "/api/requests", bytes.NewBufferString(`{"trackId":2,"vote":1}`))
+	req.RemoteAddr = "198.51.100.20:1234"
+	req.Header.Set("X-Client-Id", "viewer-9")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("vote failed: %d", rec.Code)
+	}
+
+	// Granted viewer enqueues track 2 next.
+	req = httptest.NewRequest(http.MethodPost, "/api/host/requests", bytes.NewBufferString(`{"action":"enqueue","trackId":2}`))
+	req.RemoteAddr = "198.51.100.21:1234"
+	req.Header.Set("X-Client-Id", "granted-1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected granted viewer enqueue 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	var snap player.Snapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Queue) < 2 || snap.Queue[1].ID != 2 {
+		t.Fatalf("expected track 2 queued next, got %+v", snap.Queue)
+	}
+}
+
+func TestSpeedtestEndpoint(t *testing.T) {
+	srv := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/speedtest?bytes=131072", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 131072 {
+		t.Fatalf("expected 200 and 131072 bytes, got code=%d len=%d", rec.Code, rec.Body.Len())
+	}
+}
+
+func TestConstantTimeEqualPINRejectsNullPadding(t *testing.T) {
+	if constantTimeEqualPIN("1234", "1234\x00") {
+		t.Fatalf("expected different-length PINs with NUL byte not to match")
+	}
+	if !constantTimeEqualPIN("12345678", "12345678") {
+		t.Fatalf("expected identical PINs to match")
+	}
+}
+
+func TestEnsureSelfSignedTLSRegeneratesOnIPChange(t *testing.T) {
+	dir := t.TempDir()
+	cert1, err := EnsureSelfSignedTLS(dir, []string{"192.168.1.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x1, err := x509.ParseCertificate(cert1.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same IP -> reused certificate
+	cert2, err := EnsureSelfSignedTLS(dir, []string{"192.168.1.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x2, err := x509.ParseCertificate(cert2.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x1.SerialNumber.Cmp(x2.SerialNumber) != 0 {
+		t.Fatalf("expected certificate reuse for unchanged IPs")
+	}
+
+	// New IP -> regenerated certificate containing the new IP
+	cert3, err := EnsureSelfSignedTLS(dir, []string{"192.168.1.10", "10.0.0.42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x3, err := x509.ParseCertificate(cert3.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x1.SerialNumber.Cmp(x3.SerialNumber) == 0 {
+		t.Fatalf("expected regenerated certificate when LAN IP changed")
+	}
+	found := false
+	for _, ip := range x3.IPAddresses {
+		if ip.Equal(net.ParseIP("10.0.0.42")) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected new cert to include 10.0.0.42, got %+v", x3.IPAddresses)
+	}
+}
+
+func TestWebSocketHandshakeAndMessages(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	clientKey := "dGhlIHNhbXBsZSBub25jZQ=="
+	req := "GET /ws?clientId=ws-test HTTP/1.1\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: " + clientKey + "\r\n" +
+		"Sec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := conn.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101") {
+		t.Fatalf("expected 101 Switching Protocols, got %q err=%v", statusLine, err)
+	}
+	sum := sha1.Sum([]byte(clientKey + wsGUID))
+	wantAccept := base64.StdEncoding.EncodeToString(sum[:])
+	gotAccept := ""
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			break
+		}
+		if strings.HasPrefix(strings.ToLower(line), "sec-websocket-accept:") {
+			gotAccept = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		}
+	}
+	if gotAccept != wantAccept {
+		t.Fatalf("Sec-WebSocket-Accept mismatch: got %q want %q", gotAccept, wantAccept)
+	}
+
+	// Read first text frame (initial state message).
+	var hdr [2]byte
+	if _, err := br.Read(hdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	if hdr[0]&0x0F != wsOpText {
+		t.Fatalf("expected text frame opcode 1, got %d", hdr[0]&0x0F)
+	}
+	plen := int(hdr[1] & 0x7F)
+	if plen == 126 {
+		var ext [2]byte
+		if _, err := br.Read(ext[:]); err != nil {
+			t.Fatal(err)
+		}
+		plen = int(binary.BigEndian.Uint16(ext[:]))
+	}
+	payload := make([]byte, plen)
+	read := 0
+	for read < plen {
+		n, err := br.Read(payload[read:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		read += n
+	}
+	var env map[string]any
+	if err := json.Unmarshal(payload, &env); err != nil {
+		t.Fatalf("invalid WS JSON payload: %v", err)
+	}
+	if env["type"] != "state" {
+		t.Fatalf("expected initial WS message type=state, got %+v", env)
+	}
+}

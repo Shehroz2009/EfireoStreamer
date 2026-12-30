@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,7 +27,7 @@ import (
 	"lanstream/web"
 )
 
-var version = "1.3.6"
+var version = "1.4.0"
 
 func main() {
 	var (
@@ -47,12 +51,18 @@ func main() {
 		recursive         bool
 		forceTranscode    bool
 		chunkSeconds      float64
+		pin               string
 		token             string
 		tokenlessGranted  bool
 		requireTokenLocal bool
+		plainHTTP         bool
+		noFFmpegDownload  bool
+		configPath        string
 		noTUI             bool
 		showVersion       bool
 	)
+
+	sysaudio.PrependBinaryDirToPATH()
 
 	flag.BoolVar(&systemAudio, "system-audio", false, "Стримить все звуки системы в реальном времени (штатный захват без FFmpeg по умолчанию)")
 	flag.BoolVar(&systemAudio, "s", false, "Сокращение для --system-audio")
@@ -76,7 +86,11 @@ func main() {
 	flag.BoolVar(&recursive, "recursive", true, "Рекурсивно сканировать вложенные папки")
 	flag.BoolVar(&forceTranscode, "transcode", false, "Принудительно перекодировать все файлы через FFmpeg")
 	flag.Float64Var(&chunkSeconds, "chunk-seconds", 5.0, "Длина чанка буферизации в секундах (по умолчанию 5с под битрейт файла)")
-	flag.StringVar(&token, "token", "", "Токен доступа к пульту управления /control (по умолчанию генерируется случайно)")
+	flag.StringVar(&pin, "pin", "", "8-значный цифровой PIN доступа к пульту управления /control (по умолчанию генерируется случайно)")
+	flag.StringVar(&token, "token", "", "Устаревший алиас для --pin")
+	flag.BoolVar(&plainHTTP, "http", false, "Отключить HTTPS и работать по обычному HTTP (по умолчанию включён TLS)")
+	flag.BoolVar(&noFFmpegDownload, "no-ffmpeg-download", false, "Не скачивать FFmpeg автоматически при отсутствии")
+	flag.StringVar(&configPath, "config", "", "Путь к JSON-конфигу (по умолчанию lanstream.json рядом с бинарником)")
 	flag.BoolVar(&tokenlessGranted, "tokenless-granted", false, "Сразу пускать допущенных зрителей в /control без ввода токена")
 	flag.BoolVar(&requireTokenLocal, "require-token-local", false, "Требовать токен даже при входе с этого компьютера")
 	flag.BoolVar(&noTUI, "no-tui", false, "Отключить интерактивные горячие клавиши в терминале")
@@ -104,6 +118,13 @@ func main() {
 
 	flag.Parse()
 
+	cfgFile := configPath
+	explicitCfg := configPath != ""
+	if cfgFile == "" {
+		cfgFile = filepath.Join(sysaudio.BinaryDir(), "lanstream.json")
+	}
+	loadOrCreateConfig(flag.CommandLine, cfgFile, explicitCfg)
+
 	if showVersion {
 		fmt.Printf("lanstream v%s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 		return
@@ -112,6 +133,10 @@ func main() {
 	if listDevices {
 		printAudioDevices()
 		return
+	}
+
+	if !noFFmpegDownload && !sysaudio.HasFFmpeg() {
+		sysaudio.EnsureFFmpeg(sysaudio.BinaryDir())
 	}
 
 	inputs := flag.Args()
@@ -158,9 +183,15 @@ func main() {
 		qualityPreset = player.QualityOriginal
 	}
 
-	if token == "" {
-		token = server.GenerateToken(12)
+	// PIN имеет приоритет над устаревшим --token; иначе генерируем 8 значный цифровой PIN.
+	if pin == "" {
+		pin = token
 	}
+	if pin == "" {
+		pin = server.GenerateNumericPIN(8)
+		fmt.Printf("Сгенерирован PIN управления: %s (задайте свой через --pin или --config)\n", pin)
+	}
+	token = pin
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -252,12 +283,28 @@ func main() {
 	}
 
 	listenAddr := fmt.Sprintf("%s:%d", host, port)
-	ln, err := net.Listen("tcp", listenAddr)
+	baseLn, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Не удалось открыть порт %s: %v\n", listenAddr, err)
 		os.Exit(1)
 	}
-	actualPort := ln.Addr().(*net.TCPAddr).Port
+
+	var ln net.Listener = baseLn
+	scheme := "http"
+	if !plainHTTP {
+		cert, err := server.EnsureSelfSignedTLS(tlsCacheDir(), append(server.DiscoverLANIPs(), localHostname()))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Предупреждение: не удалось создать TLS-сертификат (%v), сервер работает по HTTP\n", err)
+		} else {
+			ln = tls.NewListener(baseLn, &tls.Config{
+				Certificates: []tls.Certificate{*cert},
+				MinVersion:   tls.VersionTLS12,
+			})
+			scheme = "https"
+			fmt.Println("TLS включён по умолчанию (самоподписанный сертификат; для HTTP укажите --http).")
+		}
+	}
+	actualPort := baseLn.Addr().(*net.TCPAddr).Port
 
 	srv := server.New(server.Config{
 		Engine:                engine,
@@ -269,6 +316,7 @@ func main() {
 		ForceTranscode:        forceTranscode,
 		ChunkSeconds:          chunkSeconds,
 		Port:                  actualPort,
+		UseTLS:                scheme == "https",
 	})
 
 	httpServer := &http.Server{
@@ -276,7 +324,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	printStartupBanner(engine.Snapshot(), broadcaster, actualPort, token, requireTokenLocal)
+	printStartupBanner(engine.Snapshot(), broadcaster, actualPort, token, requireTokenLocal, scheme)
 
 	serverErrCh := make(chan error, 1)
 	go func() {
@@ -329,8 +377,8 @@ func printAudioDevices() {
 	}
 }
 
-func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int, token string, requireTokenLocal bool) {
-	lanURLs := server.FormatLANURLs(port)
+func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int, token string, requireTokenLocal bool, scheme string) {
+	lanURLs := server.FormatLANURLsScheme(scheme, port)
 	fmt.Println("══════════════════════════════════════════════════════════════")
 	fmt.Printf("  LANStream v%s (%s/%s) — Прямой эфир запущен\n", version, runtime.GOOS, runtime.GOARCH)
 	fmt.Println("══════════════════════════════════════════════════════════════")
@@ -352,21 +400,21 @@ func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int,
 		fmt.Printf("  Режим:         Медиа-плейлист (%d треков) | shuffle=%v repeat=%s\n",
 			len(snap.Queue), snap.Shuffle, snap.Repeat)
 		if snap.MediaHLSEnabled {
-			fmt.Printf("  HLS-поток:     http://localhost:%d/hls/live.m3u8  (VLC / mpv / Safari)\n", port)
+			fmt.Printf("  HLS-поток:     %s://localhost:%d/hls/live.m3u8  (VLC / mpv / Safari)\n", scheme, port)
 		}
 	}
 	fmt.Println()
 	fmt.Println("  Для зрителей в сети (откройте в любом браузере):")
-	fmt.Printf("    • http://localhost:%d  (с этого устройства автопереход в /control)\n", port)
+	fmt.Printf("    • %s://localhost:%d  (с этого устройства автопереход в /control)\n", scheme, port)
 	for _, u := range lanURLs {
 		fmt.Printf("    • %s\n", u)
 	}
 	fmt.Println()
 	fmt.Println("  Пульт управления хоста:")
 	if requireTokenLocal {
-		fmt.Printf("    • http://localhost:%d/control?token=%s\n", port, token)
+		fmt.Printf("    • %s://localhost:%d/control?token=%s\n", scheme, port, token)
 	} else {
-		fmt.Printf("    • http://localhost:%d/control\n", port)
+		fmt.Printf("    • %s://localhost:%d/control\n", scheme, port)
 	}
 	if len(lanURLs) > 0 {
 		fmt.Printf("    • %s/control?token=%s  (управление с телефона в LAN)\n", lanURLs[0], token)
@@ -375,6 +423,150 @@ func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int,
 	if snap.TokenlessGranted {
 		tokenlessLabel = "ВКЛ"
 	}
-	fmt.Printf("  Токен хоста:   %s | Без токена для допущенных: %s\n", token, tokenlessLabel)
+	fmt.Printf("  PIN хоста:      %s | Без PIN для допущенных: %s\n", token, tokenlessLabel)
 	fmt.Println("══════════════════════════════════════════════════════════════")
+}
+
+// tlsCacheDir returns a per-user directory for the self-signed TLS certificate cache.
+func tlsCacheDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = os.TempDir()
+	}
+	dir := filepath.Join(base, "LANStream")
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
+}
+
+func localHostname() string {
+	h, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
+var defaultConfigKeys = []string{
+	"system-audio",
+	"use-ffmpeg",
+	"audio-backend",
+	"stream-format",
+	"audio-device",
+	"audio-format",
+	"bitrate",
+	"hls",
+	"host",
+	"port",
+	"title",
+	"shuffle",
+	"repeat",
+	"volume",
+	"quality",
+	"paused",
+	"recursive",
+	"transcode",
+	"chunk-seconds",
+	"pin",
+	"http",
+	"tokenless-granted",
+	"require-token-local",
+	"no-tui",
+	"no-ffmpeg-download",
+}
+
+func buildDefaultConfig(fs *flag.FlagSet) map[string]any {
+	cfg := make(map[string]any, len(defaultConfigKeys))
+	for _, name := range defaultConfigKeys {
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		def := f.DefValue
+		if def == "true" {
+			cfg[name] = true
+		} else if def == "false" {
+			cfg[name] = false
+		} else if iv, err := strconv.Atoi(def); err == nil && (name == "port" || name == "volume") {
+			cfg[name] = iv
+		} else if fv, err := strconv.ParseFloat(def, 64); err == nil && name == "chunk-seconds" {
+			cfg[name] = fv
+		} else {
+			cfg[name] = def
+		}
+	}
+	return cfg
+}
+
+// loadOrCreateConfig automatically writes a full default JSON config when absent,
+// or loads it when present while letting explicit CLI flags win.
+// Invalid JSON logs a warning and falls back to defaults instead of aborting startup.
+func loadOrCreateConfig(fs *flag.FlagSet, path string, explicitPath bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			cfg := buildDefaultConfig(fs)
+			out, merr := json.MarshalIndent(cfg, "", "  ")
+			if merr != nil {
+				fmt.Fprintf(os.Stderr, "Предупреждение: не удалось сформировать конфиг по умолчанию: %v\n", merr)
+				return
+			}
+			out = append(out, '\n')
+			if dir := filepath.Dir(path); dir != "" && dir != "." {
+				_ = os.MkdirAll(dir, 0o755)
+			}
+			if werr := os.WriteFile(path, out, 0o644); werr != nil {
+				fmt.Fprintf(os.Stderr, "Предупреждение: не удалось сохранить конфиг по умолчанию %s: %v\n", path, werr)
+				return
+			}
+			fmt.Printf("Создан конфиг по умолчанию: %s\n", path)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "Предупреждение: не удалось прочитать конфиг %s (%v) — используются значения по умолчанию\n", path, err)
+		return
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		fmt.Fprintf(os.Stderr, "Предупреждение: конфиг %s повреждён (%v) — используются значения по умолчанию\n", path, err)
+		return
+	}
+	if raw == nil {
+		fmt.Fprintf(os.Stderr, "Предупреждение: конфиг %s пуст или не является объектом JSON — используются значения по умолчанию\n", path)
+		return
+	}
+
+	explicit := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+
+	applied := 0
+	for name, val := range raw {
+		if explicit[name] {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			fmt.Fprintf(os.Stderr, "Предупреждение: ключ конфига %q не соответствует ни одному флагу — пропущен\n", name)
+			continue
+		}
+		var s string
+		switch v := val.(type) {
+		case string:
+			s = v
+		case bool:
+			s = strconv.FormatBool(v)
+		case float64:
+			s = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			fmt.Fprintf(os.Stderr, "Предупреждение: ключ конфига %q имеет неподдерживаемый тип — пропущен\n", name)
+			continue
+		}
+		if err := f.Value.Set(s); err != nil {
+			fmt.Fprintf(os.Stderr, "Предупреждение: значение конфига %q=%v не принято: %v\n", name, val, err)
+			continue
+		}
+		applied++
+	}
+	if applied > 0 || explicitPath {
+		fmt.Printf("Загружен конфиг %s: применено значений: %d\n", path, applied)
+	}
 }

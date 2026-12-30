@@ -83,10 +83,15 @@ func ipPriority(ip string) int {
 
 // FormatLANURLs builds viewer HTTP URLs for all discovered LAN IPs.
 func FormatLANURLs(port int) []string {
+	return FormatLANURLsScheme("http", port)
+}
+
+// FormatLANURLsScheme builds viewer URLs with an explicit scheme (http/https).
+func FormatLANURLsScheme(scheme string, port int) []string {
 	ips := DiscoverLANIPs()
 	urls := make([]string, 0, len(ips))
 	for _, ip := range ips {
-		urls = append(urls, fmt.Sprintf("http://%s:%d", ip, port))
+		urls = append(urls, fmt.Sprintf("%s://%s:%d", scheme, ip, port))
 	}
 	return urls
 }
@@ -145,6 +150,14 @@ func IsLocalMachineRemoteAddr(remoteAddr string) bool {
 	}
 	_, ok := DiscoverLocalIPs()[host]
 	return ok
+}
+
+// urlScheme returns the URL scheme for the current server configuration.
+func urlScheme(useTLS bool) string {
+	if useTLS {
+		return "https"
+	}
+	return "http"
 }
 
 // ClientIP extracts the IP address without port from RemoteAddr.

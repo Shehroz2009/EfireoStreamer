@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,7 +13,7 @@ func TestBuildMediaHLSArgs(t *testing.T) {
 	video := media.Track{Path: "/tmp/movie.mp4", Kind: media.KindVideo}
 
 	argsOrig := strings.Join(BuildMediaHLSArgs(video, 0, player.QualityOriginal, "/tmp/hls"), " ")
-	for _, want := range []string{"-re", "-i /tmp/movie.mp4", "-crf 23", "-f hls", "/tmp/hls/live.m3u8"} {
+	for _, want := range []string{"-re", "-i /tmp/movie.mp4", "-crf 23", "-f hls", filepath.Join("/tmp/hls", "live.m3u8")} {
 		if !strings.Contains(argsOrig, want) {
 			t.Fatalf("expected %q in original HLS args: %s", want, argsOrig)
 		}
@@ -30,7 +31,7 @@ func TestBuildMediaHLSArgs(t *testing.T) {
 
 	audio := media.Track{Path: "/tmp/song.flac", Kind: media.KindAudio}
 	argsAudio := strings.Join(BuildMediaHLSArgs(audio, 12.0, player.QualityOriginal, "/tmp/hls"), " ")
-	for _, want := range []string{"-ss 12.00", "-vn", "-c:a aac", "-b:a 192k", "/tmp/hls/live.m3u8"} {
+	for _, want := range []string{"-ss 12.00", "-vn", "-c:a aac", "-b:a 192k", filepath.Join("/tmp/hls", "live.m3u8")} {
 		if !strings.Contains(argsAudio, want) {
 			t.Fatalf("expected %q in audio HLS args: %s", want, argsAudio)
 		}

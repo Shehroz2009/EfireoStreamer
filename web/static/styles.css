@@ -1016,11 +1016,10 @@ select:focus-visible {
 
 .queue-item {
   width: 100%;
-  display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 6px;
+  padding: 6px 8px;
   border-radius: 10px;
   border: 0;
   background: transparent;
@@ -1029,12 +1028,27 @@ select:focus-visible {
   font: inherit;
 }
 
-.queue-item.clickable {
+.queue-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+}
+
+.queue-main.clickable {
   cursor: pointer;
 }
 
 @media (hover: hover) {
-  .queue-item.clickable:hover {
+  .queue-item:hover {
     background: var(--surface-hover);
   }
 }
@@ -1562,4 +1576,107 @@ input[type="checkbox"].switch-input.switch-fallback:checked::after {
     font-size: 0.76rem;
     min-width: 38px;
   }
+}
+
+/* === v1.4: cover art, EQ, track requests === */
+.disc-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.disc-art {
+  position: relative;
+  overflow: hidden;
+}
+
+.disc-art:has(.disc-cover:not([hidden])) #disc-monogram {
+  opacity: 0;
+}
+
+.eq-card .eq-bands {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.eq-band {
+  display: grid;
+  grid-template-columns: 72px 1fr 64px;
+  align-items: center;
+  gap: 10px;
+}
+
+.eq-band-label {
+  font-size: 0.8rem;
+  opacity: 0.8;
+}
+
+.eq-band-val {
+  font-size: 0.8rem;
+  text-align: right;
+  opacity: 0.8;
+}
+
+.eq-band-slider {
+  width: 100%;
+}
+
+.queue-votes {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.queue-vote-btn {
+  flex: 0 0 auto;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 2px 6px;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.queue-vote-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.queue-vote-btn.has-votes,
+.queue-vote-btn.is-up {
+  border-color: #34c759;
+  color: #34c759;
+}
+
+.queue-vote-btn.is-down {
+  border-color: #ff453a;
+  color: #ff6a5e;
+}
+
+.queue-score {
+  min-width: 22px;
+  text-align: center;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.queue-score.pos { color: #34c759; }
+.queue-score.neg { color: #ff6a5e; }
+
+.viewer-row-actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.grant-btn.subtle {
+  opacity: 0.75;
 }

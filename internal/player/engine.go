@@ -73,6 +73,7 @@ type Snapshot struct {
 	HLSReady          bool          `json:"hlsReady"`
 	MediaHLSEnabled   bool          `json:"mediaHlsEnabled,omitempty"`
 	TokenlessGranted  bool          `json:"tokenlessGranted"`
+	Requests          []RequestInfo `json:"requests,omitempty"`
 }
 
 // Engine manages synchronized broadcast state across all connected clients.
@@ -99,6 +100,7 @@ type Engine struct {
 	viewers           int
 	viewerMap         map[string]*viewerRecord
 	grantedClients    map[string]bool
+	requests          map[int]*requestRecord
 	tokenlessGranted  bool
 	nextViewerID      int
 	viewerVersion     uint64
@@ -180,6 +182,7 @@ func NewEngine(cfg Config) *Engine {
 		repeat:            cfg.Repeat,
 		viewerMap:         make(map[string]*viewerRecord),
 		grantedClients:    make(map[string]bool),
+		requests:          make(map[int]*requestRecord),
 		tokenlessGranted:  cfg.TokenlessGranted,
 		transcodeEnabled:  cfg.TranscodeEnabled,
 		mediaHLSEnabled:   cfg.MediaHLSEnabled,
@@ -333,6 +336,7 @@ func (e *Engine) snapshotLocked(now time.Time) Snapshot {
 		HLSReady:          e.hlsReady,
 		MediaHLSEnabled:   e.mediaHLSEnabled,
 		TokenlessGranted:  e.tokenlessGranted,
+		Requests:          e.listRequestsLocked(),
 	}
 }
 
