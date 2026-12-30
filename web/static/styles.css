@@ -666,6 +666,25 @@ p {
   flex-shrink: 0;
 }
 
+.webrtc-btn {
+  min-inline-size: auto;
+  min-block-size: 32px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(14, 15, 19, 0.72);
+  color: #d4d8e1;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.webrtc-btn[aria-pressed="true"] {
+  background: #34c759;
+  border-color: #34c759;
+  color: #0b110d;
+}
+
 .host-volume-row {
   display: grid;
   grid-template-columns: auto auto 1fr auto;

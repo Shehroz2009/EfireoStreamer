@@ -374,3 +374,28 @@ func TestWebSocketHandshakeAndMessages(t *testing.T) {
 		t.Fatalf("expected initial WS message type=state, got %+v", env)
 	}
 }
+
+func TestWebRTCEndpointDisabledAndWhoAmI(t *testing.T) {
+	srv := newTestServer(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("whoami failed: %d", rec.Code)
+	}
+	var info map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info["webrtcEnabled"] != false {
+		t.Fatalf("expected webrtcEnabled=false when hub nil, got %+v", info["webrtcEnabled"])
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/webrtc/offer", bytes.NewBufferString(`{"type":"offer","sdp":"v=0"}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when WebRTC disabled, got %d", rec.Code)
+	}
+}

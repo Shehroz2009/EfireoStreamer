@@ -31,6 +31,7 @@ func newTestFlagSet() *flag.FlagSet {
 	fs.Float64("chunk-seconds", 5.0, "")
 	fs.String("pin", "", "")
 	fs.Bool("http", false, "")
+	fs.Bool("webrtc", true, "")
 	fs.Bool("tokenless-granted", false, "")
 	fs.Bool("require-token-local", false, "")
 	fs.Bool("no-tui", false, "")

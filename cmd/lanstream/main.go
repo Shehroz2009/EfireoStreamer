@@ -24,10 +24,11 @@ import (
 	"lanstream/internal/server"
 	"lanstream/internal/sysaudio"
 	"lanstream/internal/term"
+	"lanstream/internal/webrtcstream"
 	"lanstream/web"
 )
 
-var version = "1.4.0"
+var version = "1.5.0"
 
 func main() {
 	var (
@@ -56,6 +57,7 @@ func main() {
 		tokenlessGranted  bool
 		requireTokenLocal bool
 		plainHTTP         bool
+		enableWebRTC      bool
 		noFFmpegDownload  bool
 		configPath        string
 		noTUI             bool
@@ -89,6 +91,7 @@ func main() {
 	flag.StringVar(&pin, "pin", "", "8-значный цифровой PIN доступа к пульту управления /control (по умолчанию генерируется случайно)")
 	flag.StringVar(&token, "token", "", "Устаревший алиас для --pin")
 	flag.BoolVar(&plainHTTP, "http", false, "Отключить HTTPS и работать по обычному HTTP (по умолчанию включён TLS)")
+	flag.BoolVar(&enableWebRTC, "webrtc", true, "Включить WebRTC-режим с задержкой <1с (требуется FFmpeg)")
 	flag.BoolVar(&noFFmpegDownload, "no-ffmpeg-download", false, "Не скачивать FFmpeg автоматически при отсутствии")
 	flag.StringVar(&configPath, "config", "", "Путь к JSON-конфигу (по умолчанию lanstream.json рядом с бинарником)")
 	flag.BoolVar(&tokenlessGranted, "tokenless-granted", false, "Сразу пускать допущенных зрителей в /control без ввода токена")
@@ -306,10 +309,23 @@ func main() {
 	}
 	actualPort := baseLn.Addr().(*net.TCPAddr).Port
 
+	var webrtcHub *webrtcstream.Hub
+	if enableWebRTC && sysaudio.HasFFmpeg() {
+		var werr error
+		webrtcHub, werr = webrtcstream.NewHub(webrtcstream.Config{
+			Engine:      engine,
+			Broadcaster: broadcaster,
+		})
+		if werr != nil {
+			fmt.Fprintf(os.Stderr, "Предупреждение: не удалось запустить WebRTC-хаб: %v\n", werr)
+		}
+	}
+
 	srv := server.New(server.Config{
 		Engine:                engine,
 		Broadcaster:           broadcaster,
 		MediaHLS:              mediaHLS,
+		WebRTC:                webrtcHub,
 		StaticFS:              web.StaticFS(),
 		HostToken:             token,
 		AllowLocalhostControl: !requireTokenLocal,
@@ -324,7 +340,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	printStartupBanner(engine.Snapshot(), broadcaster, actualPort, token, requireTokenLocal, scheme)
+	printStartupBanner(engine.Snapshot(), broadcaster, actualPort, token, requireTokenLocal, scheme, webrtcHub != nil)
 
 	serverErrCh := make(chan error, 1)
 	go func() {
@@ -377,7 +393,7 @@ func printAudioDevices() {
 	}
 }
 
-func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int, token string, requireTokenLocal bool, scheme string) {
+func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int, token string, requireTokenLocal bool, scheme string, webrtcOn bool) {
 	lanURLs := server.FormatLANURLsScheme(scheme, port)
 	fmt.Println("══════════════════════════════════════════════════════════════")
 	fmt.Printf("  LANStream v%s (%s/%s) — Прямой эфир запущен\n", version, runtime.GOOS, runtime.GOARCH)
@@ -424,6 +440,9 @@ func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int,
 		tokenlessLabel = "ВКЛ"
 	}
 	fmt.Printf("  PIN хоста:      %s | Без PIN для допущенных: %s\n", token, tokenlessLabel)
+	if webrtcOn {
+		fmt.Printf("  WebRTC:         включён (/api/webrtc/offer, задержка <1с)\n")
+	}
 	fmt.Println("══════════════════════════════════════════════════════════════")
 }
 
@@ -468,6 +487,7 @@ var defaultConfigKeys = []string{
 	"chunk-seconds",
 	"pin",
 	"http",
+	"webrtc",
 	"tokenless-granted",
 	"require-token-local",
 	"no-tui",

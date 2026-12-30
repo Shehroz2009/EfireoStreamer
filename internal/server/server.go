@@ -18,6 +18,7 @@ import (
 	"lanstream/internal/media"
 	"lanstream/internal/player"
 	"lanstream/internal/sysaudio"
+	"lanstream/internal/webrtcstream"
 )
 
 const (
@@ -30,6 +31,7 @@ type Config struct {
 	Engine                *player.Engine
 	Broadcaster           *sysaudio.Broadcaster
 	MediaHLS              *hls.MediaBroadcaster
+	WebRTC                *webrtcstream.Hub
 	StaticFS              fs.FS
 	HostToken             string
 	AllowLocalhostControl bool
@@ -69,10 +71,13 @@ func New(cfg Config) *Server {
 	return s
 }
 
-// Close stops background shared transcoding processes.
+// Close stops background shared transcoding processes and WebRTC hub.
 func (s *Server) Close() {
 	if s.transcodes != nil {
 		s.transcodes.Close()
+	}
+	if s.cfg.WebRTC != nil {
+		s.cfg.WebRTC.Close()
 	}
 }
 
@@ -99,6 +104,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/whoami", s.handleWhoAmI)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
+	s.mux.HandleFunc("/api/webrtc/offer", s.handleWebRTCOffer)
 	s.mux.HandleFunc("/api/speedtest", s.handleSpeedtest)
 	s.mux.HandleFunc("/api/media/", s.handleMedia)
 	s.mux.HandleFunc("/api/client/metadata", s.handleClientMetadata)
@@ -163,6 +169,34 @@ func (s *Server) handleRequestsPage(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.serveEmbeddedHTML(w, "requests.html")
+}
+
+func (s *Server) handleWebRTCOffer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.cfg.WebRTC == nil || !s.hasFFmpeg {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "WebRTC отключён или FFmpeg не найден"})
+		return
+	}
+	var req struct {
+		Type string `json:"type"`
+		SDP  string `json:"sdp"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	answerSDP, err := s.cfg.WebRTC.HandleOffer(req.SDP)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"type": "answer",
+		"sdp":  answerSDP,
+	})
 }
 
 var speedtestBuf = make([]byte, 64*1024)
@@ -304,6 +338,7 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		"tokenlessGranted": tokenlessGranted,
 		"canOpenControl":   canOpenControl,
 		"hasFFmpeg":        s.hasFFmpeg,
+		"webrtcEnabled":    s.cfg.WebRTC != nil && s.hasFFmpeg,
 		"mediaHlsEnabled":  snap.MediaHLSEnabled,
 		"lanUrls":          FormatLANURLsScheme(urlScheme(s.cfg.UseTLS), s.cfg.Port),
 	}

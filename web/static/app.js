@@ -35,6 +35,7 @@
     iconVolOn: $("icon-vol-on"),
     iconVolOff: $("icon-vol-off"),
     localVolume: $("local-volume"),
+    btnWebRTC: $("btn-webrtc"),
     localQuality: $("local-quality"),
     discCover: $("disc-cover"),
     eqCard: $("eq-card"),
@@ -186,6 +187,13 @@
   let wsConnected = false;
   let viewersCache = [];
   let hasFFmpeg = false;
+  let webrtcEnabled = false;
+  let useWebRTC = false;
+  let rtcPC = null;
+  let rtcStream = null;
+  try {
+    useWebRTC = localStorage.getItem("lanstream_webrtc") === "1";
+  } catch (_e) {}
   let mediaHlsEnabled = false;
   let lanUrls = [];
   let state = null;
@@ -684,8 +692,160 @@
     }
   }
 
+  function updateWebRTCButton() {
+    if (!el.btnWebRTC) return;
+    const supported = typeof RTCPeerConnection !== "undefined";
+    el.btnWebRTC.hidden = !(webrtcEnabled && supported);
+    el.btnWebRTC.setAttribute("aria-pressed", useWebRTC ? "true" : "false");
+    el.btnWebRTC.title = useWebRTC
+      ? "WebRTC активен (задержка <1с) — нажмите для возврата на HTTP"
+      : "Включить WebRTC (задержка <1с)";
+  }
+
+  function stopWebRTC(fallbackToHTTP) {
+    if (rtcPC) {
+      try { rtcPC.onconnectionstatechange = null; } catch (_e) {}
+      try { rtcPC.ontrack = null; } catch (_e) {}
+      try { rtcPC.close(); } catch (_e) {}
+      rtcPC = null;
+    }
+    rtcStream = null;
+    if (el.video.srcObject) el.video.srcObject = null;
+    if (el.audio.srcObject) el.audio.srcObject = null;
+    if (fallbackToHTTP) {
+      useWebRTC = false;
+      try { localStorage.setItem("lanstream_webrtc", "0"); } catch (_e) {}
+      updateWebRTCButton();
+      currentTrackID = null;
+      syncMediaPlayback(true);
+    }
+  }
+
+  async function startWebRTC() {
+    if (!webrtcEnabled || typeof RTCPeerConnection === "undefined") {
+      stopWebRTC(true);
+      return;
+    }
+    stopWebRTC(false);
+    resetMediaElement(el.audio);
+    resetMediaElement(el.video);
+
+    let pc;
+    try {
+      pc = new RTCPeerConnection({ iceServers: [] });
+    } catch (_e) {
+      showToast("WebRTC недоступен — используется HTTP");
+      stopWebRTC(true);
+      return;
+    }
+    rtcPC = pc;
+    rtcStream = new MediaStream();
+
+    pc.addTransceiver("audio", { direction: "recvonly" });
+    pc.addTransceiver("video", { direction: "recvonly" });
+
+    pc.ontrack = (ev) => {
+      if (rtcPC !== pc) return;
+      if (ev.track) {
+        rtcStream.addTrack(ev.track);
+      }
+      applyWebRTCMediaTarget();
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (rtcPC !== pc) return;
+      const st = pc.connectionState;
+      if (st === "failed" || st === "closed") {
+        showToast("WebRTC недоступен — используется HTTP");
+        stopWebRTC(true);
+      }
+    };
+
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      await new Promise((resolve) => {
+        if (pc.iceGatheringState === "complete") {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(resolve, 3000);
+        const onGather = () => {
+          if (pc.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            pc.removeEventListener("icegatheringstatechange", onGather);
+            resolve();
+          }
+        };
+        pc.addEventListener("icegatheringstatechange", onGather);
+      });
+
+      const localSDP = pc.localDescription ? pc.localDescription.sdp : offer.sdp;
+      const res = await fetch("/api/webrtc/offer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "offer", sdp: localSDP }),
+      });
+      if (!res.ok) {
+        throw new Error("offer failed");
+      }
+      const answer = await res.json();
+      if (rtcPC !== pc) return;
+      await pc.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: answer.sdp }));
+      applyWebRTCMediaTarget();
+      showToast("WebRTC подключён (задержка <1с)");
+    } catch (_e) {
+      if (rtcPC === pc) {
+        showToast("WebRTC недоступен — используется HTTP");
+        stopWebRTC(true);
+      }
+    }
+  }
+
+  function applyWebRTCMediaTarget() {
+    if (!useWebRTC || !rtcStream || !state) return;
+    const isMediaVideo = state.mode === "media" && state.currentTrack && state.currentTrack.kind === "video" && effectiveQuality() !== "audio";
+    if (isMediaVideo) {
+      if (el.audio.srcObject) {
+        el.audio.pause();
+        el.audio.srcObject = null;
+      }
+      el.video.hidden = false;
+      el.audioStage.hidden = true;
+      el.stage.dataset.kind = "video";
+      if (el.video.srcObject !== rtcStream) {
+        el.video.srcObject = rtcStream;
+      }
+      if (state.playing) tryPlay(el.video);
+      else el.video.pause();
+    } else {
+      if (el.video.srcObject) {
+        el.video.pause();
+        el.video.srcObject = null;
+      }
+      el.video.hidden = true;
+      el.audioStage.hidden = false;
+      el.stage.dataset.kind = "audio";
+      if (el.audio.srcObject !== rtcStream) {
+        el.audio.srcObject = rtcStream;
+      }
+      if (state.playing) tryPlay(el.audio);
+      else el.audio.pause();
+    }
+  }
+
   function syncMediaPlayback(forceResync = false) {
     if (!state) return;
+
+    if (useWebRTC && webrtcEnabled && typeof RTCPeerConnection !== "undefined") {
+      if (!rtcPC) {
+        startWebRTC();
+      } else {
+        applyWebRTCMediaTarget();
+      }
+      return;
+    }
 
     if (state.mode === "system-audio") {
       setupSystemAudioStream();
@@ -1765,6 +1925,24 @@
       sendControl("quality", { quality: el.qualitySelect.value });
     });
 
+    if (el.btnWebRTC) {
+      el.btnWebRTC.addEventListener("click", () => {
+        if (!webrtcEnabled || typeof RTCPeerConnection === "undefined") {
+          showToast("WebRTC недоступен");
+          return;
+        }
+        useWebRTC = !useWebRTC;
+        try { localStorage.setItem("lanstream_webrtc", useWebRTC ? "1" : "0"); } catch (_e) {}
+        updateWebRTCButton();
+        if (useWebRTC) {
+          startWebRTC();
+        } else {
+          stopWebRTC(true);
+          showToast("Переключено на HTTP-поток");
+        }
+      });
+    }
+
     if (el.localQuality) {
       el.localQuality.addEventListener("change", () => {
         manualQuality = el.localQuality.value || "auto";
@@ -2090,6 +2268,11 @@
         tokenlessGranted = Boolean(info.tokenlessGranted);
         permissionsInitialized = true;
         hasFFmpeg = Boolean(info.hasFFmpeg);
+        webrtcEnabled = Boolean(info.webrtcEnabled);
+        if (!webrtcEnabled || typeof RTCPeerConnection === "undefined") {
+          useWebRTC = false;
+        }
+        updateWebRTCButton();
         mediaHlsEnabled = Boolean(info.mediaHlsEnabled);
         lanUrls = Array.isArray(info.lanUrls) ? info.lanUrls : [];
       }

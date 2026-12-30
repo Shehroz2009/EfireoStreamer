@@ -28,7 +28,11 @@ targets=(
 for target in "${targets[@]}"; do
   read -r goos goarch outname <<< "$target"
   echo "  -> $goos/$goarch => $OUT_DIR/$outname"
-  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="-s -w -X main.version=${CLEAN_VER}" -o "$OUT_DIR/$outname" ./cmd/lanstream
+  ldflags="-s -w -X main.version=${CLEAN_VER}"
+  if [[ "$goos" == "android" ]]; then
+    ldflags="-checklinkname=0 ${ldflags}"
+  fi
+  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "$OUT_DIR/$outname" ./cmd/lanstream
 done
 
 echo "Done! Binaries:"
