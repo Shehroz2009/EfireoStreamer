@@ -20,6 +20,7 @@ func newTestFlagSet() *flag.FlagSet {
 	fs.Bool("hls", false, "")
 	fs.String("host", "0.0.0.0", "")
 	fs.Int("port", 8080, "")
+	fs.Int("https-port", 8443, "")
 	fs.String("title", "", "")
 	fs.Bool("shuffle", false, "")
 	fs.String("repeat", "all", "")

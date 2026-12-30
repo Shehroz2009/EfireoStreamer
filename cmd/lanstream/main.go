@@ -28,7 +28,7 @@ import (
 	"lanstream/web"
 )
 
-var version = "1.5.0"
+var version = "1.5.1"
 
 func main() {
 	var (
@@ -43,6 +43,7 @@ func main() {
 		enableHLS         bool
 		host              string
 		port              int
+		httpsPort         int
 		title             string
 		shuffle           bool
 		repeat            string
@@ -79,6 +80,7 @@ func main() {
 	flag.StringVar(&host, "host", "0.0.0.0", "IP-адрес для прослушивания")
 	flag.IntVar(&port, "port", 8080, "HTTP-порт сервера")
 	flag.IntVar(&port, "p", 8080, "Сокращение для --port")
+	flag.IntVar(&httpsPort, "https-port", 8443, "HTTPS-порт с локальным Root CA для авто-перехода (0 — отключить)")
 	flag.StringVar(&title, "title", "", "Название трансляции")
 	flag.BoolVar(&shuffle, "shuffle", false, "Включить перемешивание плейлиста при запуске")
 	flag.StringVar(&repeat, "repeat", "all", "Режим повтора: off, all, one")
@@ -286,28 +288,37 @@ func main() {
 	}
 
 	listenAddr := fmt.Sprintf("%s:%d", host, port)
-	baseLn, err := net.Listen("tcp", listenAddr)
+	httpLn, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Не удалось открыть порт %s: %v\n", listenAddr, err)
 		os.Exit(1)
 	}
+	actualPort := httpLn.Addr().(*net.TCPAddr).Port
 
-	var ln net.Listener = baseLn
-	scheme := "http"
-	if !plainHTTP {
-		cert, err := server.EnsureSelfSignedTLS(tlsCacheDir(), append(server.DiscoverLANIPs(), localHostname()))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Предупреждение: не удалось создать TLS-сертификат (%v), сервер работает по HTTP\n", err)
+	var (
+		tlsLn           net.Listener
+		actualHTTPSPort int
+		caPEM           []byte
+	)
+	if !plainHTTP && httpsPort > 0 {
+		cert, certCAPEM, _, terr := server.EnsureTLSWithCA(tlsCacheDir(), append(server.DiscoverLANIPs(), localHostname()))
+		if terr != nil {
+			fmt.Fprintf(os.Stderr, "Предупреждение: не удалось создать Root CA/TLS-сертификат (%v), работает только HTTP\n", terr)
 		} else {
-			ln = tls.NewListener(baseLn, &tls.Config{
-				Certificates: []tls.Certificate{*cert},
-				MinVersion:   tls.VersionTLS12,
-			})
-			scheme = "https"
-			fmt.Println("TLS включён по умолчанию (самоподписанный сертификат; для HTTP укажите --http).")
+			httpsAddr := fmt.Sprintf("%s:%d", host, httpsPort)
+			rawTLS, lerr := net.Listen("tcp", httpsAddr)
+			if lerr != nil {
+				fmt.Fprintf(os.Stderr, "Предупреждение: не удалось открыть HTTPS-порт %s (%v), работает только HTTP\n", httpsAddr, lerr)
+			} else {
+				actualHTTPSPort = rawTLS.Addr().(*net.TCPAddr).Port
+				tlsLn = tls.NewListener(rawTLS, &tls.Config{
+					Certificates: []tls.Certificate{*cert},
+					MinVersion:   tls.VersionTLS12,
+				})
+				caPEM = certCAPEM
+			}
 		}
 	}
-	actualPort := baseLn.Addr().(*net.TCPAddr).Port
 
 	var webrtcHub *webrtcstream.Hub
 	if enableWebRTC && sysaudio.HasFFmpeg() {
@@ -332,23 +343,39 @@ func main() {
 		ForceTranscode:        forceTranscode,
 		ChunkSeconds:          chunkSeconds,
 		Port:                  actualPort,
-		UseTLS:                scheme == "https",
+		HTTPSPort:             actualHTTPSPort,
+		CACertPEM:             caPEM,
+		UseTLS:                actualHTTPSPort > 0,
 	})
 
 	httpServer := &http.Server{
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	var httpsServer *http.Server
+	if tlsLn != nil {
+		httpsServer = &http.Server{
+			Handler:           srv,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+	}
 
-	printStartupBanner(engine.Snapshot(), broadcaster, actualPort, token, requireTokenLocal, scheme, webrtcHub != nil)
+	printStartupBanner(engine.Snapshot(), broadcaster, actualPort, actualHTTPSPort, token, requireTokenLocal, webrtcHub != nil)
 
-	serverErrCh := make(chan error, 1)
+	serverErrCh := make(chan error, 2)
 	go func() {
-		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpServer.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErrCh <- err
 		}
 		close(serverErrCh)
 	}()
+	if httpsServer != nil {
+		go func() {
+			if err := httpsServer.Serve(tlsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				fmt.Fprintf(os.Stderr, "Предупреждение HTTPS-сервера: %v\n", err)
+			}
+		}()
+	}
 
 	if !noTUI {
 		tui := term.NewController(engine, broadcaster, cancel)
@@ -367,6 +394,9 @@ func main() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer shutdownCancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+	if httpsServer != nil {
+		_ = httpsServer.Shutdown(shutdownCtx)
+	}
 	srv.Close()
 }
 
@@ -393,8 +423,8 @@ func printAudioDevices() {
 	}
 }
 
-func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int, token string, requireTokenLocal bool, scheme string, webrtcOn bool) {
-	lanURLs := server.FormatLANURLsScheme(scheme, port)
+func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int, httpsPort int, token string, requireTokenLocal bool, webrtcOn bool) {
+	lanURLs := server.FormatLANURLsScheme("http", port)
 	fmt.Println("══════════════════════════════════════════════════════════════")
 	fmt.Printf("  LANStream v%s (%s/%s) — Прямой эфир запущен\n", version, runtime.GOOS, runtime.GOARCH)
 	fmt.Println("══════════════════════════════════════════════════════════════")
@@ -416,21 +446,31 @@ func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int,
 		fmt.Printf("  Режим:         Медиа-плейлист (%d треков) | shuffle=%v repeat=%s\n",
 			len(snap.Queue), snap.Shuffle, snap.Repeat)
 		if snap.MediaHLSEnabled {
-			fmt.Printf("  HLS-поток:     %s://localhost:%d/hls/live.m3u8  (VLC / mpv / Safari)\n", scheme, port)
+			fmt.Printf("  HLS-поток:     http://localhost:%d/hls/live.m3u8  (VLC / mpv / Safari)\n", port)
 		}
 	}
 	fmt.Println()
-	fmt.Println("  Для зрителей в сети (откройте в любом браузере):")
-	fmt.Printf("    • %s://localhost:%d  (с этого устройства автопереход в /control)\n", scheme, port)
+	fmt.Println("  Для зрителей в сети (HTTP — без предупреждений браузера):")
+	fmt.Printf("    • http://localhost:%d  (с этого устройства автопереход в /control)\n", port)
 	for _, u := range lanURLs {
 		fmt.Printf("    • %s\n", u)
+	}
+	if httpsPort > 0 {
+		httpsURLs := server.FormatLANURLsScheme("https", httpsPort)
+		fmt.Println("  HTTPS (автопереход для устройств с установленным Root CA):")
+		for _, u := range httpsURLs {
+			fmt.Printf("    • %s\n", u)
+		}
+		if len(lanURLs) > 0 {
+			fmt.Printf("    • Root CA: %s/ca.crt\n", lanURLs[0])
+		}
 	}
 	fmt.Println()
 	fmt.Println("  Пульт управления хоста:")
 	if requireTokenLocal {
-		fmt.Printf("    • %s://localhost:%d/control?token=%s\n", scheme, port, token)
+		fmt.Printf("    • http://localhost:%d/control?token=%s\n", port, token)
 	} else {
-		fmt.Printf("    • %s://localhost:%d/control\n", scheme, port)
+		fmt.Printf("    • http://localhost:%d/control\n", port)
 	}
 	if len(lanURLs) > 0 {
 		fmt.Printf("    • %s/control?token=%s  (управление с телефона в LAN)\n", lanURLs[0], token)
@@ -476,6 +516,7 @@ var defaultConfigKeys = []string{
 	"hls",
 	"host",
 	"port",
+	"https-port",
 	"title",
 	"shuffle",
 	"repeat",
@@ -506,7 +547,7 @@ func buildDefaultConfig(fs *flag.FlagSet) map[string]any {
 			cfg[name] = true
 		} else if def == "false" {
 			cfg[name] = false
-		} else if iv, err := strconv.Atoi(def); err == nil && (name == "port" || name == "volume") {
+		} else if iv, err := strconv.Atoi(def); err == nil && (name == "port" || name == "https-port" || name == "volume") {
 			cfg[name] = iv
 		} else if fv, err := strconv.ParseFloat(def, 64); err == nil && name == "chunk-seconds" {
 			cfg[name] = fv

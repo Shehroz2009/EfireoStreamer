@@ -8,6 +8,10 @@
     roleBadge: $("role-badge"),
     navRequestsLink: $("nav-requests-link"),
     navModeLink: $("nav-mode-link"),
+    caBanner: $("ca-banner"),
+    caBannerHint: $("ca-banner-hint"),
+    btnTryHTTPS: $("btn-try-https"),
+    btnDismissCA: $("btn-dismiss-ca"),
     viewerCount: $("viewer-count"),
     btnCopyLink: $("btn-copy-link"),
 
@@ -195,6 +199,8 @@
     useWebRTC = localStorage.getItem("lanstream_webrtc") === "1";
   } catch (_e) {}
   let mediaHlsEnabled = false;
+  let httpsPort = 0;
+  let caAvailable = false;
   let lanUrls = [];
   let state = null;
   let lastStateVersion = 0;
@@ -2220,6 +2226,68 @@
     bindMediaSessionHandlers();
   }
 
+  function osCAInstallHint() {
+    const ua = (navigator.userAgent || "").toLowerCase();
+    if (ua.indexOf("android") >= 0) {
+      return "Android: скачайте → Настройки → Безопасность → Установить сертификат → Сертификат ЦС (CA).";
+    }
+    if (ua.indexOf("iphone") >= 0 || ua.indexOf("ipad") >= 0 || ua.indexOf("ipod") >= 0) {
+      return "iOS: скачайте → Настройки → Профиль загружен → Установить → Доверие сертификатам.";
+    }
+    if (ua.indexOf("windows") >= 0) {
+      return "Windows: откройте файл → Установить сертификат → Доверенные корневые центры сертификации.";
+    }
+    if (ua.indexOf("mac") >= 0) {
+      return "macOS: откройте файл → Связка ключей → Всегда доверять.";
+    }
+    return "Linux: добавьте lanstream-ca.crt в доверенные корневые сертификаты системы/браузера.";
+  }
+
+  function buildHTTPSUrl() {
+    const host = window.location.hostname;
+    const isDefault = httpsPort === 443;
+    const origin = `https://${host}${isDefault ? "" : (":" + httpsPort)}`;
+    return origin + window.location.pathname + window.location.search + window.location.hash;
+  }
+
+  async function probeHTTPS() {
+    if (!httpsPort || httpsPort <= 0) return false;
+    const host = window.location.hostname;
+    const checkUrl = `https://${host}:${httpsPort}/api/tls-check?t=${Date.now()}`;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    try {
+      const opts = { mode: "cors", cache: "no-store" };
+      if (controller) opts.signal = controller.signal;
+      const res = await fetch(checkUrl, opts);
+      if (timer) clearTimeout(timer);
+      return Boolean(res && res.ok);
+    } catch (_e) {
+      if (timer) clearTimeout(timer);
+      return false;
+    }
+  }
+
+  async function checkAndOfferHTTPS() {
+    if (window.location.protocol !== "http:" || !httpsPort || !caAvailable) {
+      return false;
+    }
+    const ok = await probeHTTPS();
+    if (ok) {
+      window.location.replace(buildHTTPSUrl());
+      return true;
+    }
+    let dismissed = false;
+    try { dismissed = sessionStorage.getItem("lanstream_ca_dismissed") === "1"; } catch (_e) {}
+    if (!dismissed && el.caBanner) {
+      if (el.caBannerHint) {
+        el.caBannerHint.textContent = osCAInstallHint();
+      }
+      el.caBanner.hidden = false;
+    }
+    return false;
+  }
+
   function setupSwitchFallback() {
     if (!el.toggleTokenless) return;
     if (!("switch" in HTMLInputElement.prototype)) {
@@ -2239,6 +2307,22 @@
 
     if (el.btnRequestsClear) {
       el.btnRequestsClear.addEventListener("click", () => hostRequestAction("clear", 0));
+    }
+    if (el.btnTryHTTPS) {
+      el.btnTryHTTPS.addEventListener("click", async () => {
+        const ok = await probeHTTPS();
+        if (ok) {
+          window.location.replace(buildHTTPSUrl());
+        } else {
+          showToast("Сначала установите lanstream-ca.crt в доверенные сертификаты");
+        }
+      });
+    }
+    if (el.btnDismissCA) {
+      el.btnDismissCA.addEventListener("click", () => {
+        if (el.caBanner) el.caBanner.hidden = true;
+        try { sessionStorage.setItem("lanstream_ca_dismissed", "1"); } catch (_e) {}
+      });
     }
 
     // PWA: регистрируем service worker (только на https или localhost — иначе браузер запретит)
@@ -2274,9 +2358,13 @@
         }
         updateWebRTCButton();
         mediaHlsEnabled = Boolean(info.mediaHlsEnabled);
+        httpsPort = Number(info.httpsPort) || 0;
+        caAvailable = Boolean(info.caAvailable);
         lanUrls = Array.isArray(info.lanUrls) ? info.lanUrls : [];
       }
     } catch (_e) {}
+
+    if (await checkAndOfferHTTPS()) return;
 
     if (maybeAutoRedirectToControl()) return;
 

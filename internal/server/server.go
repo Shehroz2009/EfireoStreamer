@@ -38,6 +38,8 @@ type Config struct {
 	ForceTranscode        bool
 	ChunkSeconds          float64
 	Port                  int
+	HTTPSPort             int
+	CACertPEM             []byte
 	UseTLS                bool
 }
 
@@ -99,9 +101,11 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("/assets/", http.StripPrefix("/assets/", s.fileServer))
 	s.mux.HandleFunc("/sw.js", s.handleServiceWorker)
 	s.mux.HandleFunc("/manifest.webmanifest", s.handleManifest)
+	s.mux.HandleFunc("/ca.crt", s.handleCACert)
 	s.mux.HandleFunc("/ws", s.handleWebSocket)
 
 	s.mux.HandleFunc("/api/whoami", s.handleWhoAmI)
+	s.mux.HandleFunc("/api/tls-check", s.handleTLSCheck)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
 	s.mux.HandleFunc("/api/webrtc/offer", s.handleWebRTCOffer)
@@ -325,6 +329,37 @@ func (s *Server) canAccessControlPage(r *http.Request) bool {
 	return s.cfg.Engine.TokenlessGranted() && s.cfg.Engine.CanViewerControl(s.extractClientID(r))
 }
 
+func (s *Server) handleCACert(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if len(s.cfg.CACertPEM) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="lanstream-ca.crt"`)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Length", strconv.Itoa(len(s.cfg.CACertPEM)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(s.cfg.CACertPEM)
+}
+
+func (s *Server) handleTLSCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":  true,
+		"tls": r.TLS != nil,
+	})
+}
+
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	isHost := s.isHostAuthorized(r)
 	clientID := s.extractClientID(r)
@@ -332,6 +367,12 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	tokenlessGranted := s.cfg.Engine.TokenlessGranted()
 	canOpenControl := isHost || (canControl && tokenlessGranted)
 	snap := s.cfg.Engine.Snapshot()
+	activeScheme := "http"
+	activePort := s.cfg.Port
+	if r.TLS != nil && s.cfg.HTTPSPort > 0 {
+		activeScheme = "https"
+		activePort = s.cfg.HTTPSPort
+	}
 	resp := map[string]any{
 		"isHost":           isHost,
 		"canControl":       canControl,
@@ -340,7 +381,10 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		"hasFFmpeg":        s.hasFFmpeg,
 		"webrtcEnabled":    s.cfg.WebRTC != nil && s.hasFFmpeg,
 		"mediaHlsEnabled":  snap.MediaHLSEnabled,
-		"lanUrls":          FormatLANURLsScheme(urlScheme(s.cfg.UseTLS), s.cfg.Port),
+		"httpsPort":        s.cfg.HTTPSPort,
+		"caAvailable":      len(s.cfg.CACertPEM) > 0,
+		"isTLS":            r.TLS != nil,
+		"lanUrls":          FormatLANURLsScheme(activeScheme, activePort),
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

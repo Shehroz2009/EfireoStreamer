@@ -399,3 +399,85 @@ func TestWebRTCEndpointDisabledAndWhoAmI(t *testing.T) {
 		t.Fatalf("expected 404 when WebRTC disabled, got %d", rec.Code)
 	}
 }
+
+func TestEnsureTLSWithCAPersistsCAAndRotatesLeafOnIPChange(t *testing.T) {
+	dir := t.TempDir()
+	leaf1, caPEM1, caPath1, err := EnsureTLSWithCA(dir, []string{"192.168.10.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caPEM1) == 0 || caPath1 == "" {
+		t.Fatalf("expected CA PEM and path")
+	}
+	if len(leaf1.Certificate) != 2 {
+		t.Fatalf("expected leaf+CA chain of length 2, got %d", len(leaf1.Certificate))
+	}
+
+	leaf2, caPEM2, _, err := EnsureTLSWithCA(dir, []string{"192.168.10.5", "10.20.30.40"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(caPEM1, caPEM2) {
+		t.Fatalf("expected Root CA to persist unchanged across leaf IP rotation")
+	}
+	x1, err := x509.ParseCertificate(leaf1.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	x2, err := x509.ParseCertificate(leaf2.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	caX, err := x509.ParseCertificate(leaf2.Certificate[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x1.SerialNumber.Cmp(x2.SerialNumber) == 0 {
+		t.Fatalf("expected leaf cert to rotate on IP change")
+	}
+	if err := x2.CheckSignatureFrom(caX); err != nil {
+		t.Fatalf("expected rotated leaf to be signed by persistent CA: %v", err)
+	}
+}
+
+func TestCACertAndTLSCheckEndpoints(t *testing.T) {
+	eng := player.NewEngine(player.Config{Mode: player.ModeMedia, AutoPlay: false})
+	defer eng.Close()
+	fakeCA := []byte("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n")
+	srv := New(Config{
+		Engine:    eng,
+		StaticFS:  web.StaticFS(),
+		Port:      8080,
+		HTTPSPort: 8443,
+		CACertPEM: fakeCA,
+	})
+	defer srv.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "/ca.crt", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), fakeCA) {
+		t.Fatalf("expected /ca.crt 200 with CA bytes, got code=%d len=%d", rec.Code, rec.Body.Len())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/x-x509-ca-cert" {
+		t.Fatalf("unexpected Content-Type: %q", ct)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/tls-check", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"ok":true`)) {
+		t.Fatalf("unexpected /api/tls-check response: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	var info map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info["httpsPort"] != float64(8443) || info["caAvailable"] != true {
+		t.Fatalf("unexpected whoami TLS info: %+v", info)
+	}
+}

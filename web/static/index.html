@@ -52,6 +52,18 @@
     </div>
   </header>
 
+  <div id="ca-banner" class="ca-banner" role="region" aria-label="Включить защищённый HTTPS" hidden>
+    <div class="ca-banner-text">
+      <strong>Доступен защищённый HTTPS без предупреждений</strong>
+      <span id="ca-banner-hint" class="ca-banner-hint">Установите сертификат LANStream Root CA один раз, чтобы браузер автоматически переходил на HTTPS.</span>
+    </div>
+    <div class="ca-banner-actions">
+      <a id="btn-download-ca" href="/ca.crt" download="lanstream-ca.crt" class="primary-btn ca-btn">Скачать сертификат</a>
+      <button type="button" id="btn-try-https" class="header-btn ca-btn">Перейти на HTTPS</button>
+      <button type="button" id="btn-dismiss-ca" class="icon-btn ca-close" aria-label="Скрыть">✕</button>
+    </div>
+  </div>
+
   <main id="app-layout" class="layout">
     <section class="primary-column" aria-label="Трансляция">
       <div id="stage" class="stage" data-kind="audio">
