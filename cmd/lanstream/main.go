@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -28,7 +30,18 @@ import (
 	"lanstream/web"
 )
 
-var version = "1.7.0"
+var version = "1.7.1"
+
+type tlsNoiseFilterWriter struct {
+	w io.Writer
+}
+
+func (f tlsNoiseFilterWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "TLS handshake error") {
+		return len(p), nil
+	}
+	return f.w.Write(p)
+}
 
 func main() {
 	var (
@@ -355,6 +368,7 @@ func main() {
 		httpsServer = &http.Server{
 			Handler:           srv,
 			ReadHeaderTimeout: 10 * time.Second,
+			ErrorLog:          log.New(tlsNoiseFilterWriter{w: os.Stderr}, "", log.LstdFlags),
 		}
 	}
 
