@@ -135,3 +135,25 @@ func TestEncodePCMFrame(t *testing.T) {
 		t.Fatalf("unexpected payload: %v", frame[12:])
 	}
 }
+
+func TestPCMSyncSupportsMediaAudioTrack(t *testing.T) {
+	eng := player.NewEngine(player.Config{
+		Mode: player.ModeMedia,
+		Tracks: []media.Track{
+			{ID: 0, Title: "Local Video", Path: "/tmp/movie.mp4", Kind: media.KindVideo, Duration: 120},
+		},
+		AutoPlay: true,
+	})
+	defer eng.Close()
+	srv := New(Config{Engine: eng, StaticFS: web.StaticFS()})
+	defer srv.Close()
+	srv.hasFFmpeg = true
+
+	spec, ok := srv.pcmHub.currentSource()
+	if !ok {
+		t.Fatalf("expected pcmSyncHub to support non-live media track")
+	}
+	if spec.kind != "media" || !spec.playing || spec.trackID != 0 {
+		t.Fatalf("unexpected pcm source spec: %+v", spec)
+	}
+}

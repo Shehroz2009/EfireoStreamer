@@ -268,6 +268,7 @@
   let pcmSampleRate = 48000;
   let pcmChannels = 2;
   let pcmNextPlayTime = 0;
+  let pcmSources = [];
   try {
     wantWakeLock = localStorage.getItem("lanstream_wakelock") === "1";
     const subPref = localStorage.getItem("lanstream_subtitles");
@@ -1211,8 +1212,10 @@
   function canUsePCMSyncNow() {
     if (!state) return false;
     if (state.mode === "system-audio") return true;
-    if (state.mode === "media" && state.currentTrack && state.currentTrack.isLive && state.currentTrack.kind === "audio" && hasFFmpeg) {
-      return true;
+    if (state.mode === "media" && state.currentTrack && hasFFmpeg) {
+      if (state.currentTrack.kind === "audio" || effectiveQuality() === "audio") {
+        return true;
+      }
     }
     return false;
   }
@@ -1256,10 +1259,19 @@
     return true;
   }
 
+  function flushPCMSources() {
+    pcmNextPlayTime = 0;
+    const list = pcmSources;
+    pcmSources = [];
+    for (let i = 0; i < list.length; i++) {
+      try { list[i].stop(); } catch (_e) {}
+    }
+  }
+
   function stopPCMSync(fallbackToAudio) {
     const wasActive = pcmActive || pcmWS !== null;
     pcmActive = false;
-    pcmNextPlayTime = 0;
+    flushPCMSources();
     if (pcmWS) {
       try {
         pcmWS.onclose = null;
@@ -1319,6 +1331,11 @@
     const src = audioCtx.createBufferSource();
     src.buffer = audioBuf;
     src.connect(pcmGainNode);
+    pcmSources.push(src);
+    src.onended = () => {
+      const idx = pcmSources.indexOf(src);
+      if (idx >= 0) pcmSources.splice(idx, 1);
+    };
     src.start(targetWhen);
     pcmNextPlayTime = targetWhen + audioBuf.duration;
   }
@@ -1356,6 +1373,8 @@
           if (msg && msg.type === "config") {
             if (msg.sampleRate) pcmSampleRate = Number(msg.sampleRate) || 48000;
             if (msg.channels) pcmChannels = Number(msg.channels) || 2;
+          } else if (msg && msg.type === "flush") {
+            flushPCMSources();
           }
         } catch (_e) {}
         return;

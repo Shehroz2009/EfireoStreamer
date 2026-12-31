@@ -864,7 +864,7 @@ func buildTranscodeArgsForEncoder(track media.Track, startSec float64, quality p
 		)
 	}
 	if !track.IsLive && startSec > 0.5 {
-		args = append(args, "-ss", fmt.Sprintf("%.2f", startSec))
+		args = append(args, "-accurate_seek", "-ss", fmt.Sprintf("%.2f", startSec))
 	}
 	args = append(args, "-i", track.Path)
 
