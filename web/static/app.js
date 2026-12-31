@@ -1316,20 +1316,31 @@
       ? audioCtx.outputLatency
       : 0;
     const targetLeadSec = (playAtServerMs - nowServerMs()) / 1000 - outLatSec - (localSyncOffsetMs / 1000);
-    let targetWhen = audioCtx.currentTime + targetLeadSec;
-    if (targetWhen < audioCtx.currentTime + 0.015) {
+    const idealWhen = audioCtx.currentTime + targetLeadSec;
+    if (idealWhen < audioCtx.currentTime + 0.015) {
       return;
     }
 
-    if (pcmNextPlayTime > 0 && Math.abs(pcmNextPlayTime - targetWhen) < 0.06) {
+    let targetWhen = idealWhen;
+    let rate = 1.0;
+    const drift = pcmNextPlayTime > 0 ? (pcmNextPlayTime - idealWhen) : 0;
+    if (pcmNextPlayTime === 0 || Math.abs(drift) > 0.080) {
+      targetWhen = idealWhen;
+      rate = 1.0;
+    } else {
       targetWhen = pcmNextPlayTime;
+      if (Math.abs(drift) > 0.003) {
+        rate = Math.max(0.985, Math.min(1.015, 1 + drift * 0.5));
+      }
     }
-    const errMs = Math.round((targetWhen - (audioCtx.currentTime + targetLeadSec)) * 1000);
+
+    const errMs = Math.round((targetWhen - idealWhen) * 1000);
     lastSyncErrMs = errMs;
     updateSyncReadout();
 
     const src = audioCtx.createBufferSource();
     src.buffer = audioBuf;
+    src.playbackRate.value = rate;
     src.connect(pcmGainNode);
     pcmSources.push(src);
     src.onended = () => {
@@ -1337,7 +1348,7 @@
       if (idx >= 0) pcmSources.splice(idx, 1);
     };
     src.start(targetWhen);
-    pcmNextPlayTime = targetWhen + audioBuf.duration;
+    pcmNextPlayTime = targetWhen + (audioBuf.duration / rate);
   }
 
   function startPCMSync() {
@@ -3473,8 +3484,8 @@
     if (maybeAutoRedirectToControl()) return;
 
     updateHostVisibility();
-    await fetchState();
     await syncServerClock(5);
+    await fetchState();
     loadMyVotes();
     runSpeedAutoTest();
     if (isHost && isControlRoute) {

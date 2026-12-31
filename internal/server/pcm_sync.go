@@ -514,7 +514,7 @@ func (h *pcmSyncHub) runProducer(ctx context.Context, spec pcmSourceSpec) {
 			}
 		}
 
-		args = []string{"-hide_banner", "-loglevel", "error", "-re"}
+		args = []string{"-hide_banner", "-loglevel", "error"}
 		if media.IsRemoteURL(srcURL) {
 			args = append(args,
 				"-user_agent", media.BrowserUserAgent,
@@ -569,8 +569,20 @@ func (h *pcmSyncHub) runProducer(ctx context.Context, spec pcmSourceSpec) {
 		}
 		if spec.kind == "media" {
 			nowMs := float64(time.Now().UnixNano()) / 1e6
-			if nextPlayMs == 0 || nextPlayMs < nowMs-200 || nextPlayMs > nowMs+2500 {
+			if nextPlayMs == 0 {
 				nextPlayMs = nowMs + float64(pcmMediaLeadMs)
+			}
+			// Pace output in Go instead of FFmpeg -re so hybrid -ss trim runs instantly
+			// and frames stay strictly locked to anchorMs (~450ms ahead of server clock).
+			if ahead := nextPlayMs - nowMs; ahead > 550 {
+				waitDur := time.Duration(ahead-450) * time.Millisecond
+				timer := time.NewTimer(waitDur)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
 			}
 			frame := encodePCMFrame(uint64(nextPlayMs), uint32(spec.sampleRate), buf)
 			h.broadcast(pcmMsg{isText: false, data: frame})
