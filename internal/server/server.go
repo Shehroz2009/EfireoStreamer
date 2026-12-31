@@ -858,43 +858,44 @@ func buildTranscodeArgs(track media.Track, startSec float64, quality player.Qual
 		return args, "audio/mpeg"
 	}
 
-	// Video transcode presets tailored for smooth playback on weak clients
+	// Video transcode presets: high-efficiency libx264 with CRF-capped VBR
+	// (avoids macroblocking from ultrafast/zerolatency/CBR while staying real-time).
 	args = append(args,
 		"-c:v", "libx264",
-		"-preset", "ultrafast",
-		"-tune", "zerolatency",
-		"-profile:v", "main",
-		"-level", "3.1",
+		"-preset", "veryfast",
+		"-profile:v", "high",
+		"-level", "4.0",
 		"-pix_fmt", "yuv420p",
-		"-g", "50",
+		"-g", "60",
+		"-keyint_min", "30",
 	)
 
 	audioBitrate := "128k"
 	switch quality {
 	case player.Quality720p:
 		args = append(args,
-			"-vf", "scale=-2:'min(720,ih)':flags=fast_bilinear",
+			"-vf", "scale=-2:'min(720,ih)':flags=lanczos",
 			"-r", "30",
-			"-b:v", "2200k", "-maxrate", "2600k", "-bufsize", "4400k",
+			"-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
 		)
 		audioBitrate = "128k"
 	case player.Quality480p:
 		args = append(args,
-			"-vf", "scale=-2:'min(480,ih)':flags=fast_bilinear",
+			"-vf", "scale=-2:'min(480,ih)':flags=lanczos",
 			"-r", "30",
-			"-b:v", "1000k", "-maxrate", "1200k", "-bufsize", "2000k",
+			"-crf", "23", "-maxrate", "1400k", "-bufsize", "2800k",
 		)
 		audioBitrate = "96k"
 	case player.Quality360p:
 		args = append(args,
-			"-vf", "scale=-2:'min(360,ih)':flags=fast_bilinear",
+			"-vf", "scale=-2:'min(360,ih)':flags=lanczos",
 			"-r", "25",
-			"-b:v", "500k", "-maxrate", "650k", "-bufsize", "1000k",
+			"-crf", "24", "-maxrate", "750k", "-bufsize", "1500k",
 		)
 		audioBitrate = "64k"
 	default: // original (container/codec remux transcode for MKV/AVI/etc.)
-		args = append(args, "-crf", "23")
-		audioBitrate = "160k"
+		args = append(args, "-crf", "20")
+		audioBitrate = "192k"
 	}
 
 	args = append(args,

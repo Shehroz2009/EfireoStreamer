@@ -328,3 +328,30 @@ func TestQREndpoint(t *testing.T) {
 		t.Fatalf("expected valid SVG QR body, got: %.120s", body)
 	}
 }
+
+func TestBuildTranscodeArgsVideoQualityPresets(t *testing.T) {
+	track := media.Track{Path: "/tmp/movie.mkv", Kind: media.KindVideo}
+	args, ct := buildTranscodeArgs(track, 0, player.Quality720p)
+	if ct != "video/mp4" {
+		t.Fatalf("expected video/mp4, got %s", ct)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-preset veryfast",
+		"-profile:v high",
+		"-level 4.0",
+		"flags=lanczos",
+		"-crf 22",
+		"-maxrate 2800k",
+		"-bufsize 5600k",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected 720p ffmpeg args to contain %q, got: %s", want, joined)
+		}
+	}
+	for _, bad := range []string{"ultrafast", "zerolatency", "fast_bilinear"} {
+		if strings.Contains(joined, bad) {
+			t.Fatalf("expected 720p ffmpeg args not to contain %q, got: %s", bad, joined)
+		}
+	}
+}
