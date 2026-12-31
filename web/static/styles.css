@@ -233,7 +233,26 @@ p {
 
 .layout.theater {
   grid-template-columns: minmax(0, 1fr);
-  max-width: 1200px;
+  max-width: none;
+  padding: 0 0 max(28px, env(safe-area-inset-bottom)) 0;
+  gap: 16px;
+}
+
+.layout.theater .stage {
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  aspect-ratio: auto;
+  width: 100%;
+  height: min(56.25vw, calc(100vh - 64px));
+  min-height: 320px;
+}
+
+.layout.theater .stream-info,
+.layout.theater .host-card,
+.layout.theater .queue-column {
+  width: min(100% - 32px, 1480px);
+  margin-inline: auto;
 }
 
 .primary-column {
@@ -467,6 +486,88 @@ p {
   pointer-events: none;
 }
 
+/* YouTube-style Stage Settings Menu */
+.stage-menu {
+  position: absolute;
+  right: 10px;
+  bottom: 52px;
+  z-index: 20;
+  width: min(268px, calc(100% - 20px));
+  max-height: calc(100% - 62px);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(16, 18, 24, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #f4f5f7;
+}
+
+.stage-menu[hidden] {
+  display: none;
+}
+
+.stage-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.stage-menu-item[hidden] {
+  display: none;
+}
+
+@media (hover: hover) {
+  .stage-menu-item:hover {
+    background: rgba(255, 255, 255, 0.1);
+  }
+}
+
+.stage-menu-select-row {
+  cursor: default;
+}
+
+.stage-menu-select-row label {
+  cursor: pointer;
+}
+
+.stage-menu-val {
+  font-size: 0.78rem;
+  color: rgba(244, 245, 247, 0.72);
+  white-space: nowrap;
+}
+
+.stage-menu-item[aria-pressed="true"] .stage-menu-val {
+  color: #4ade80;
+  font-weight: 600;
+}
+
+.stage-menu-btn svg {
+  transition: transform 0.18s ease;
+}
+
+.stage-menu-btn[aria-expanded="true"] svg {
+  transform: rotate(35deg);
+}
+
 /* Stage Bottom Controls */
 .stage-bar {
   position: absolute;
@@ -666,23 +767,8 @@ p {
   flex-shrink: 0;
 }
 
-.webrtc-btn {
-  min-inline-size: auto;
-  min-block-size: 32px;
-  padding: 2px 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(14, 15, 19, 0.72);
-  color: #d4d8e1;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-
-.webrtc-btn[aria-pressed="true"] {
-  background: #34c759;
-  border-color: #34c759;
-  color: #0b110d;
+.stage-menu .stage-select {
+  max-inline-size: 120px;
 }
 
 .host-volume-row {
@@ -1438,9 +1524,6 @@ input[type="checkbox"].switch-input.switch-fallback:checked::after {
 
 /* Container-adaptive player controls: never clip or overflow stage */
 @container stage (inline-size < 540px) {
-  .theater-btn {
-    display: none;
-  }
   .resync-label {
     display: none;
   }
@@ -1526,9 +1609,6 @@ input[type="checkbox"].switch-input.switch-fallback:checked::after {
   .layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
-  }
-  .theater-btn {
-    display: none;
   }
   .queue-column {
     max-height: 460px;

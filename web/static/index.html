@@ -107,6 +107,32 @@
           <span>Эфир на паузе</span>
         </div>
 
+        <div id="stage-menu" class="stage-menu" role="menu" aria-label="Настройки плеера" hidden>
+          <div id="stage-menu-quality-row" class="stage-menu-item stage-menu-select-row">
+            <label for="local-quality">Качество</label>
+            <select id="local-quality" class="stage-select" title="Локальное качество на этом устройстве">
+              <option value="auto">Авто</option>
+              <option value="original">Ориг</option>
+              <option value="720p">720p</option>
+              <option value="480p">480p</option>
+              <option value="360p">360p</option>
+              <option value="audio">Звук</option>
+            </select>
+          </div>
+          <button type="button" id="btn-webrtc" class="stage-menu-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false" title="Режим WebRTC (задержка <1с)" hidden>
+            <span>WebRTC (&lt;1с)</span>
+            <span id="webrtc-state-val" class="stage-menu-val">Выкл</span>
+          </button>
+          <button type="button" id="btn-resync" class="stage-menu-item" role="menuitem" title="Синхронизироваться с сервером">
+            <span>Синхронизация</span>
+            <span id="resync-menu-val" class="stage-menu-val tabular">Синхр.</span>
+          </button>
+          <button type="button" id="btn-theater" class="stage-menu-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false" title="Широкий режим">
+            <span>Широкий режим</span>
+            <span id="theater-state-val" class="stage-menu-val">Выкл</span>
+          </button>
+        </div>
+
         <div class="stage-bar">
           <div class="stage-bar-left">
             <div id="player-transport" class="player-transport" role="group" aria-label="Управление треком" hidden>
@@ -116,13 +142,11 @@
                   <polygon points="20,5 8,12 20,19"></polygon>
                 </svg>
               </button>
-              <button type="button" id="player-play" class="icon-btn" aria-label="Играть" title="Играть">
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+              <button type="button" id="player-play-pause" class="icon-btn" aria-label="Играть" title="Играть / Пауза (Пробел)">
+                <svg id="player-icon-play" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
                   <polygon points="6,4 20,12 6,20"></polygon>
                 </svg>
-              </button>
-              <button type="button" id="player-pause" class="icon-btn" aria-label="Пауза" title="Пауза">
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+                <svg id="player-icon-pause" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true" hidden>
                   <rect x="5" y="4" width="5" height="16" rx="1"></rect>
                   <rect x="14" y="4" width="5" height="16" rx="1"></rect>
                 </svg>
@@ -152,28 +176,10 @@
           </div>
 
           <div class="stage-bar-right">
-            <button type="button" id="btn-webrtc" class="icon-btn webrtc-btn" aria-pressed="false" title="Режим WebRTC (задержка <1с)" hidden>RTC</button>
-            <label class="sr-only" for="local-quality">Локальное качество потока</label>
-            <select id="local-quality" class="stage-select" title="Локальное качество на этом устройстве" hidden>
-              <option value="auto">Авто</option>
-              <option value="original">Ориг</option>
-              <option value="720p">720p</option>
-              <option value="480p">480p</option>
-              <option value="360p">360p</option>
-              <option value="audio">Звук</option>
-            </select>
-            <button type="button" id="btn-resync" class="icon-btn resync-btn" aria-label="Синхронизироваться с эфиром" title="Синхронизироваться с сервером">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
-                <path d="M3 3v5h5"></path>
-                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
-                <path d="M16 16h5v5"></path>
-              </svg>
-              <span class="resync-label">Синхр.</span>
-            </button>
-            <button type="button" id="btn-theater" class="icon-btn theater-btn" aria-label="Широкий режим" aria-pressed="false" title="Широкий режим">
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+            <button type="button" id="btn-stage-menu" class="icon-btn stage-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="stage-menu" aria-label="Настройки плеера" title="Настройки плеера">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
               </svg>
             </button>
             <button type="button" id="btn-fullscreen" class="icon-btn" aria-label="На весь экран" title="На весь экран">

@@ -33,13 +33,18 @@
     btnLocalMute: $("btn-local-mute"),
     playerTransport: $("player-transport"),
     playerPrev: $("player-prev"),
-    playerPlay: $("player-play"),
-    playerPause: $("player-pause"),
+    playerPlayPause: $("player-play-pause"),
+    playerIconPlay: $("player-icon-play"),
+    playerIconPause: $("player-icon-pause"),
     playerNext: $("player-next"),
     iconVolOn: $("icon-vol-on"),
     iconVolOff: $("icon-vol-off"),
     localVolume: $("local-volume"),
+    btnStageMenu: $("btn-stage-menu"),
+    stageMenu: $("stage-menu"),
+    stageMenuQualityRow: $("stage-menu-quality-row"),
     btnWebRTC: $("btn-webrtc"),
+    webrtcStateVal: $("webrtc-state-val"),
     localQuality: $("local-quality"),
     discCover: $("disc-cover"),
     eqCard: $("eq-card"),
@@ -54,7 +59,9 @@
     btnRequestsClear: $("btn-requests-clear"),
     timeDisplay: $("time-display"),
     btnResync: $("btn-resync"),
+    resyncMenuVal: $("resync-menu-val"),
     btnTheater: $("btn-theater"),
+    theaterStateVal: $("theater-state-val"),
     btnFullscreen: $("btn-fullscreen"),
 
     trackTitle: $("track-title"),
@@ -661,6 +668,9 @@
     if (el.btnResync) {
       el.btnResync.title = `Синхронизация: ${text}`;
     }
+    if (el.resyncMenuVal) {
+      el.resyncMenuVal.textContent = `${sign}${lastSyncErrMs} мс`;
+    }
   }
 
   function initSyncOffsetUI() {
@@ -927,11 +937,21 @@
     }
   }
 
+  function setStageMenuOpen(open) {
+    if (!el.stageMenu || !el.btnStageMenu) return;
+    el.stageMenu.hidden = !open;
+    el.btnStageMenu.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
   function updateWebRTCButton() {
     if (!el.btnWebRTC) return;
     const supported = typeof RTCPeerConnection !== "undefined";
     el.btnWebRTC.hidden = !(webrtcEnabled && supported);
     el.btnWebRTC.setAttribute("aria-pressed", useWebRTC ? "true" : "false");
+    el.btnWebRTC.setAttribute("aria-checked", useWebRTC ? "true" : "false");
+    if (el.webrtcStateVal) {
+      el.webrtcStateVal.textContent = useWebRTC ? "Вкл" : "Выкл";
+    }
     el.btnWebRTC.title = useWebRTC
       ? "WebRTC активен (задержка <1с) — нажмите для возврата на HTTP"
       : "Включить WebRTC (задержка <1с)";
@@ -1293,8 +1313,12 @@
     // Host control state
     el.ctrlIconPlay.hidden = state.playing;
     el.ctrlIconPause.hidden = !state.playing;
-    el.playerPlay.classList.toggle("is-active", !state.playing);
-    el.playerPause.classList.toggle("is-active", state.playing);
+    if (el.playerIconPlay) el.playerIconPlay.hidden = state.playing;
+    if (el.playerIconPause) el.playerIconPause.hidden = !state.playing;
+    if (el.playerPlayPause) {
+      el.playerPlayPause.setAttribute("aria-label", state.playing ? "Пауза" : "Играть");
+      el.playerPlayPause.title = state.playing ? "Пауза (Пробел)" : "Играть (Пробел)";
+    }
     el.ctrlShuffle.setAttribute("aria-pressed", state.shuffle ? "true" : "false");
     bindMediaSessionHandlers();
     updateMediaSessionMetadata();
@@ -1311,8 +1335,10 @@
     el.qualitySelect.title = hasFFmpeg
       ? "Качество трансляции по умолчанию для всех зрителей"
       : "Установите ffmpeg на сервере для снижения качества";
+    if (el.stageMenuQualityRow) {
+      el.stageMenuQualityRow.hidden = !hasFFmpeg || state.mode === "system-audio";
+    }
     if (el.localQuality) {
-      el.localQuality.hidden = !hasFFmpeg || state.mode === "system-audio";
       el.localQuality.value = manualQuality || "auto";
       updateAutoQualityLabel();
     }
@@ -2320,7 +2346,28 @@
       applyLocalVolume();
     });
 
+    if (el.btnStageMenu && el.stageMenu) {
+      el.btnStageMenu.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setStageMenuOpen(el.stageMenu.hidden);
+      });
+      el.stageMenu.addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
+      document.addEventListener("click", () => {
+        if (!el.stageMenu.hidden) {
+          setStageMenuOpen(false);
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !el.stageMenu.hidden) {
+          setStageMenuOpen(false);
+        }
+      });
+    }
+
     el.btnResync.addEventListener("click", async () => {
+      setStageMenuOpen(false);
       await syncServerClock(5);
       await fetchState();
       syncMediaPlayback(true);
@@ -2336,6 +2383,11 @@
     el.btnTheater.addEventListener("click", () => {
       const active = el.layout.classList.toggle("theater");
       el.btnTheater.setAttribute("aria-pressed", active ? "true" : "false");
+      el.btnTheater.setAttribute("aria-checked", active ? "true" : "false");
+      if (el.theaterStateVal) {
+        el.theaterStateVal.textContent = active ? "Вкл" : "Выкл";
+      }
+      setStageMenuOpen(false);
     });
 
     el.btnFullscreen.addEventListener("click", () => {
@@ -2380,12 +2432,17 @@
       if (el.playerPrev.disabled) return;
       sendControl("prev");
     });
-    el.playerPlay.addEventListener("click", () => {
-      userUnlocked = true;
-      el.joinOverlay.hidden = true;
-      sendControl("play");
-    });
-    el.playerPause.addEventListener("click", () => sendControl("pause"));
+    if (el.playerPlayPause) {
+      el.playerPlayPause.addEventListener("click", () => {
+        if (state && state.playing) {
+          sendControl("pause");
+        } else {
+          userUnlocked = true;
+          el.joinOverlay.hidden = true;
+          sendControl("play");
+        }
+      });
+    }
     el.playerNext.addEventListener("click", () => {
       if (el.playerNext.disabled) return;
       sendControl("next");
