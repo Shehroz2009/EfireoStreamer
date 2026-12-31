@@ -453,6 +453,8 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		"hasFFmpeg":        s.hasFFmpeg,
 		"webrtcEnabled":    s.cfg.WebRTC != nil && s.hasFFmpeg,
 		"mediaHlsEnabled":  snap.MediaHLSEnabled,
+		"httpPort":         s.cfg.Port,
+		"httpLanUrls":      FormatLANURLsScheme("http", s.cfg.Port),
 		"httpsPort":        s.cfg.HTTPSPort,
 		"caAvailable":      len(s.cfg.CACertPEM) > 0,
 		"isTLS":            r.TLS != nil,

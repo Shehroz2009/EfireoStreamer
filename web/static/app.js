@@ -249,6 +249,8 @@
     useWebRTC = localStorage.getItem("lanstream_webrtc") === "1";
   } catch (_e) {}
   let mediaHlsEnabled = false;
+  let httpPort = 0;
+  let httpLanUrls = [];
   let httpsPort = 0;
   let caAvailable = false;
   let lanUrls = [];
@@ -2406,9 +2408,23 @@
     });
 
     function getShareURL() {
-      return (lanUrls.length > 0 && (location.hostname === "localhost" || location.hostname === "127.0.0.1"))
-        ? lanUrls[0]
-        : window.location.origin + "/";
+      const host = location.hostname;
+      if (host === "localhost" || host === "127.0.0.1") {
+        if (httpLanUrls.length > 0) {
+          return httpLanUrls[0];
+        }
+        if (httpPort > 0) {
+          return `http://${host}${httpPort === 80 ? "" : ":" + httpPort}/`;
+        }
+        return window.location.origin.replace(/^https:/i, "http:") + "/";
+      }
+      if (httpPort > 0) {
+        return `http://${host}${httpPort === 80 ? "" : ":" + httpPort}/`;
+      }
+      if (httpLanUrls.length > 0) {
+        return httpLanUrls[0];
+      }
+      return window.location.origin.replace(/^https:/i, "http:") + "/";
     }
 
     function openShareModal() {
@@ -3083,6 +3099,8 @@
         }
         updateWebRTCButton();
         mediaHlsEnabled = Boolean(info.mediaHlsEnabled);
+        httpPort = Number(info.httpPort) || 0;
+        httpLanUrls = Array.isArray(info.httpLanUrls) ? info.httpLanUrls : [];
         httpsPort = Number(info.httpsPort) || 0;
         caAvailable = Boolean(info.caAvailable);
         lanUrls = Array.isArray(info.lanUrls) ? info.lanUrls : [];
