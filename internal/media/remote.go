@@ -24,6 +24,9 @@ const (
 	maxRemotePlaylistBytes = 4 * 1024 * 1024 // 4 MiB
 	maxHTMLProbeBytes      = 512 * 1024      // 512 KiB
 	ytCacheTTL             = 15 * time.Minute
+	// BrowserUserAgent is used when fetching remote radio/stream URLs because
+	// many stations reject default Go/Lavf user agents.
+	BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 
 var (
@@ -116,7 +119,7 @@ func loadHTTPURL(rawURL, customTitle string, depth int) ([]Track, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "LANStream/1.6")
+	req.Header.Set("User-Agent", BrowserUserAgent)
 	req.Header.Set("Icy-MetaData", "0")
 
 	resp, err := client.Do(req)
@@ -203,7 +206,7 @@ func loadHTTPURL(rawURL, customTitle string, depth int) ([]Track, error) {
 			if m := reRadiopotokID.FindStringSubmatch(rawURL); len(m) >= 2 {
 				scriptURL := "https://radiopotok.ru/f/script6.1/" + m[1] + ".js"
 				if sreq, sErr := http.NewRequest(http.MethodGet, scriptURL, nil); sErr == nil {
-					sreq.Header.Set("User-Agent", "LANStream/1.6")
+					sreq.Header.Set("User-Agent", BrowserUserAgent)
 					if sresp, sErr := client.Do(sreq); sErr == nil {
 						sbody, _ := io.ReadAll(io.LimitReader(sresp.Body, maxHTMLProbeBytes))
 						_ = sresp.Body.Close()
@@ -660,9 +663,37 @@ type ytCacheKey struct {
 }
 
 var (
-	ytCacheMu sync.Mutex
-	ytCache   = make(map[ytCacheKey]ytCacheEntry)
+	ytCacheMu  sync.Mutex
+	ytCache    = make(map[ytCacheKey]ytCacheEntry)
+	ytInFlight = make(map[ytCacheKey]bool)
 )
+
+// PrewarmYouTubeStreamURL resolves and caches a YouTube stream URL in the
+// background if it is not already cached or currently being resolved.
+func PrewarmYouTubeStreamURL(videoURL string, audioOnly bool) {
+	if !IsYouTubeURL(videoURL) {
+		return
+	}
+	key := ytCacheKey{url: videoURL, audioOnly: audioOnly}
+	ytCacheMu.Lock()
+	if entry, ok := ytCache[key]; ok && time.Now().Before(entry.expiresAt) {
+		ytCacheMu.Unlock()
+		return
+	}
+	if ytInFlight[key] {
+		ytCacheMu.Unlock()
+		return
+	}
+	ytInFlight[key] = true
+	ytCacheMu.Unlock()
+
+	defer func() {
+		ytCacheMu.Lock()
+		delete(ytInFlight, key)
+		ytCacheMu.Unlock()
+	}()
+	_, _ = ResolveYouTubeStreamURL(videoURL, audioOnly)
+}
 
 // ResolveYouTubeStreamURL returns a direct playable media URL for a YouTube video,
 // cached in memory for 15 minutes.

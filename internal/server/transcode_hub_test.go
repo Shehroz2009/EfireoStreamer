@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strings"
 	"testing"
 	"time"
+
+	"lanstream/internal/media"
+	"lanstream/internal/player"
 )
 
 func readAllFromTranscode(ctx context.Context, s *sharedTranscode, rd *transcodeReader) ([]byte, error) {
@@ -36,7 +40,7 @@ func TestCanJoin(t *testing.T) {
 
 func TestSharedTranscodeLateJoinerGetsFullStream(t *testing.T) {
 	pr, pw := io.Pipe()
-	s := newSharedTranscode(0)
+	s := newSharedTranscode(0, false)
 	go s.pump(pr)
 
 	rdA := s.attach()
@@ -93,7 +97,7 @@ func TestSharedTranscodeLateJoinerGetsFullStream(t *testing.T) {
 
 func TestSharedTranscodeTrimDisablesJoin(t *testing.T) {
 	pr, pw := io.Pipe()
-	s := newSharedTranscode(0)
+	s := newSharedTranscode(0, false)
 	s.maxBuffered = 16
 	go s.pump(pr)
 
@@ -165,7 +169,7 @@ func TestSharedTranscodeTrimDisablesJoin(t *testing.T) {
 }
 
 func TestReadUnblocksOnContextCancel(t *testing.T) {
-	s := newSharedTranscode(0)
+	s := newSharedTranscode(0, false)
 	rd := s.attach()
 	if rd == nil {
 		t.Fatalf("expected reader to attach")
@@ -197,5 +201,56 @@ func TestReadUnblocksOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatalf("read did not unblock within 1s after context cancel")
+	}
+}
+
+func TestTranscodeHubDoesNotReuseFailedZeroByteSession(t *testing.T) {
+	s := newSharedTranscode(0, false)
+	s.mu.Lock()
+	s.done = true
+	s.total = 0
+	rd := s.attachLocked()
+	s.mu.Unlock()
+	if rd != nil {
+		s.detach(rd)
+		t.Fatalf("expected attachLocked() to return nil for failed 0-byte session")
+	}
+}
+
+func TestTranscodeHubDoesNotReuseFinishedLiveSession(t *testing.T) {
+	s := newSharedTranscode(0, true)
+	s.mu.Lock()
+	s.done = true
+	s.total = 1024
+	rd := s.attachLocked()
+	s.mu.Unlock()
+	if rd != nil {
+		s.detach(rd)
+		t.Fatalf("expected attachLocked() to return nil for finished live session")
+	}
+}
+
+func TestBuildTranscodeArgsLiveRadioLowLatency(t *testing.T) {
+	track := media.Track{
+		Path:   "https://stream.example.com/radio.mp3",
+		Kind:   media.KindAudio,
+		IsLive: true,
+	}
+	args, ct := buildTranscodeArgs(track, 0, player.QualityOriginal)
+	if ct != "audio/mpeg" {
+		t.Fatalf("expected audio/mpeg, got %s", ct)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-user_agent",
+		"-reconnect_on_network_error 1",
+		"-probesize 32768",
+		"-analyzeduration 1000000",
+		"-fflags +nobuffer",
+		"-flush_packets 1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected live radio ffmpeg args to contain %q, got: %s", want, joined)
+		}
 	}
 }

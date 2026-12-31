@@ -225,6 +225,7 @@
   let lastStateVersion = 0;
   let lastServerSignalMs = 0;
   let lastEndFetchMs = 0;
+  let lastMediaLoadMs = 0;
   let activeLoadToken = 0;
   let serverOffsetMs = 0;
   let currentTrackID = null;
@@ -565,6 +566,7 @@
   function expectedPosition() {
     if (!state) return 0;
     if (state.mode !== "media") return 0;
+    if (state.currentTrack && state.currentTrack.isLive) return 0;
     let pos = state.position || 0;
     if (state.playing) {
       const nowServerMs = Date.now() + serverOffsetMs;
@@ -632,8 +634,14 @@
       await mediaEl.play();
       userUnlocked = true;
       el.joinOverlay.hidden = true;
-    } catch (_e) {
-      el.joinOverlay.hidden = false;
+    } catch (err) {
+      const errName = (err && err.name) ? String(err.name) : "";
+      if (errName === "AbortError") {
+        return;
+      }
+      if (errName === "NotAllowedError" || !userUnlocked) {
+        el.joinOverlay.hidden = false;
+      }
     }
   }
 
@@ -897,13 +905,14 @@
     el.stage.dataset.kind = isVideo ? "video" : "audio";
 
     const targetPos = expectedPosition();
+    const isLive = Boolean(track.isLive);
     const needsTranscode = (track.needsTranscode || state.transcodeEnabled || effQuality !== "original") && hasFFmpeg;
     const trackChanged = currentTrackID !== track.id || currentMode !== state.mode;
     const qualityChanged = currentQuality !== effQuality;
 
     // Detect host seek/jump while playing a transcoded stream
     let transcodedSeekNeeded = false;
-    if (!trackChanged && !qualityChanged && needsTranscode && active.dataset.transcoded === "1") {
+    if (!isLive && !trackChanged && !qualityChanged && needsTranscode && active.dataset.transcoded === "1" && (Date.now() - lastMediaLoadMs > 8000)) {
       const offset = Number(active.dataset.transcodeOffset || "0");
       const actualPos = offset + (active.currentTime || 0);
       if (active.readyState >= 1 && Math.abs(actualPos - targetPos) > 2.6) {
@@ -915,6 +924,7 @@
       currentTrackID = track.id;
       currentMode = state.mode;
       currentQuality = effQuality;
+      lastMediaLoadMs = Date.now();
       const myToken = ++activeLoadToken;
 
       // Hard-reset element first so old cached/buffered track is dropped immediately
@@ -929,6 +939,23 @@
       active.src = srcUrl;
       active.load();
 
+      active.addEventListener("canplay", () => {
+        if (myToken !== activeLoadToken) return;
+        if (userUnlocked && state && state.playing && active.paused) {
+          tryPlay(active);
+        }
+      }, { once: true });
+
+      if (needsTranscode && !isLive) {
+        active.addEventListener("playing", () => {
+          if (myToken !== activeLoadToken) return;
+          const lag = expectedPosition() - Number(active.dataset.transcodeOffset || "0");
+          if (lag > 0 && lag < 15) {
+            active.dataset.transcodeOffset = String(expectedPosition() - (active.currentTime || 0));
+          }
+        }, { once: true });
+      }
+
       if (!needsTranscode) {
         const seekOnceReady = () => {
           if (myToken !== activeLoadToken || !state || !state.currentTrack || state.currentTrack.id !== track.id) {
@@ -937,6 +964,7 @@
           if (Number.isFinite(active.duration) && active.duration > 0) {
             reportDuration(track.id, active.duration);
           }
+          if (isLive) return;
           const target = expectedPosition();
           const dur = Number.isFinite(active.duration) && active.duration > 0 ? active.duration : (track.duration || 0);
           if (target > 0.4 && (dur <= 0 || target < dur - 0.6)) {
@@ -946,25 +974,29 @@
         active.addEventListener("loadedmetadata", seekOnceReady, { once: true });
       }
     } else if (!needsTranscode) {
-      const dur = track.duration > 0
-        ? track.duration
-        : (Number.isFinite(active.duration) && active.duration > 0 ? active.duration : 0);
-      const atEnd = active.ended || (dur > 0 && targetPos >= dur - 0.5);
+      if (isLive) {
+        // Live streams have no seekable timeline offset
+      } else {
+        const dur = track.duration > 0
+          ? track.duration
+          : (Number.isFinite(active.duration) && active.duration > 0 ? active.duration : 0);
+        const atEnd = active.ended || (dur > 0 && targetPos >= dur - 0.5);
 
-      if (atEnd) {
-        // Never seek to EOF or restart a finished cached track; fetch fresh state from server instead
-        if (state.playing && Date.now() - lastEndFetchMs > 1200) {
-          lastEndFetchMs = Date.now();
-          fetchState();
+        if (atEnd) {
+          // Never seek to EOF or restart a finished cached track; fetch fresh state from server instead
+          if (state.playing && Date.now() - lastEndFetchMs > 1200) {
+            lastEndFetchMs = Date.now();
+            fetchState();
+          }
+          return;
         }
-        return;
-      }
 
-      const drift = Math.abs((active.currentTime || 0) - targetPos);
-      if (forceResync || drift > 1.35) {
-        if (active.readyState >= 1) {
-          const safeTarget = dur > 1 ? Math.min(targetPos, dur - 0.6) : targetPos;
-          try { active.currentTime = Math.max(0, safeTarget); } catch (_e) {}
+        const drift = Math.abs((active.currentTime || 0) - targetPos);
+        if (forceResync || drift > 1.35) {
+          if (active.readyState >= 1) {
+            const safeTarget = dur > 1 ? Math.min(targetPos, dur - 0.6) : targetPos;
+            try { active.currentTime = Math.max(0, safeTarget); } catch (_e) {}
+          }
         }
       }
     }

@@ -580,6 +580,14 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, fmt.Sprintf("failed to resolve YouTube URL: %v", rerr), http.StatusBadGateway)
 				return
 			}
+			// Pre-warm the next YouTube item in play order so switching is instant.
+			snap := s.cfg.Engine.Snapshot()
+			if snap.CurrentTrack != nil && snap.CurrentTrack.ID == track.ID && snap.Cursor+1 < len(snap.Queue) {
+				next := snap.Queue[snap.Cursor+1]
+				if next.IsYouTube {
+					go media.PrewarmYouTubeStreamURL(next.SourceURL, quality == player.QualityAudio)
+				}
+			}
 		}
 		if s.hasFFmpeg {
 			startSec, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
@@ -588,7 +596,9 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 			}
 			effTrack := track
 			effTrack.Path = resolvedURL
-			s.streamTranscodedTrack(w, r, effTrack, startSec, quality)
+			if err := s.transcodes.Serve(w, r, effTrack, startSec, quality); err != nil {
+				s.proxyRemoteStream(w, r, resolvedURL, track.MimeType)
+			}
 			return
 		}
 		s.proxyRemoteStream(w, r, resolvedURL, track.MimeType)
@@ -727,7 +737,8 @@ func (s *Server) proxyRemoteStream(w http.ResponseWriter, r *http.Request, targe
 		http.Error(w, "invalid remote stream URL", http.StatusBadGateway)
 		return
 	}
-	req.Header.Set("User-Agent", "LANStream/1.6")
+	req.Header.Set("User-Agent", media.BrowserUserAgent)
+	req.Header.Set("Icy-MetaData", "0")
 	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -749,8 +760,22 @@ func (s *Server) proxyRemoteStream(w http.ResponseWriter, r *http.Request, targe
 // buildTranscodeArgs constructs fast, low-latency FFmpeg arguments for a target quality preset.
 func buildTranscodeArgs(track media.Track, startSec float64, quality player.Quality) ([]string, string) {
 	args := []string{"-hide_banner", "-loglevel", "error"}
-	if media.IsRemoteURL(track.Path) {
-		args = append(args, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")
+	isRemote := media.IsRemoteURL(track.Path)
+	if isRemote {
+		args = append(args,
+			"-user_agent", media.BrowserUserAgent,
+			"-reconnect", "1",
+			"-reconnect_streamed", "1",
+			"-reconnect_on_network_error", "1",
+			"-reconnect_delay_max", "5",
+		)
+	}
+	if track.IsLive || (isRemote && (track.Kind == media.KindAudio || quality == player.QualityAudio)) {
+		args = append(args,
+			"-probesize", "32768",
+			"-analyzeduration", "1000000",
+			"-fflags", "+nobuffer",
+		)
 	}
 	if !track.IsLive && startSec > 0.5 {
 		args = append(args, "-ss", fmt.Sprintf("%.2f", startSec))
@@ -772,6 +797,7 @@ func buildTranscodeArgs(track media.Track, startSec float64, quality player.Qual
 			"-ac", "2",
 			"-c:a", "libmp3lame",
 			"-b:a", audioBitrate,
+			"-flush_packets", "1",
 			"-f", "mp3", "pipe:1",
 		)
 		return args, "audio/mpeg"

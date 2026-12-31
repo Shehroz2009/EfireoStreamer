@@ -67,7 +67,7 @@ func (h *transcodeHub) Serve(w http.ResponseWriter, r *http.Request, track media
 	args, contentType := buildTranscodeArgs(track, startSec, quality)
 	key := transcodeKey{trackID: track.ID, quality: quality}
 
-	session, rd, err := h.acquire(key, startSec, args)
+	session, rd, err := h.acquire(key, startSec, track.IsLive, args)
 	if err != nil {
 		return err
 	}
@@ -84,13 +84,36 @@ func (h *transcodeHub) Serve(w http.ResponseWriter, r *http.Request, track media
 	})
 	defer stopWake()
 
+	buf := make([]byte, transcodeReadChunkSize)
+	// Wait for the first byte before sending 200 OK so callers can fall back
+	// (e.g. to proxyRemoteStream) if FFmpeg fails with zero output.
+	firstN, firstErr := session.read(ctx, rd, buf)
+	if firstN == 0 {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if firstErr != nil && !errors.Is(firstErr, io.EOF) {
+			return firstErr
+		}
+		return errors.New("transcode produced no output")
+	}
+
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
 	w.Header().Set("Pragma", "no-cache")
 	w.WriteHeader(http.StatusOK)
 
-	buf := make([]byte, transcodeReadChunkSize)
+	if _, werr := w.Write(buf[:firstN]); werr != nil {
+		return nil
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
+	if firstErr != nil {
+		return nil
+	}
+
 	for {
 		n, err := session.read(ctx, rd, buf)
 		if n > 0 {
@@ -107,7 +130,7 @@ func (h *transcodeHub) Serve(w http.ResponseWriter, r *http.Request, track media
 	}
 }
 
-func (h *transcodeHub) acquire(key transcodeKey, startSec float64, args []string) (*sharedTranscode, *transcodeReader, error) {
+func (h *transcodeHub) acquire(key transcodeKey, startSec float64, isLive bool, args []string) (*sharedTranscode, *transcodeReader, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -123,7 +146,7 @@ func (h *transcodeHub) acquire(key transcodeKey, startSec float64, args []string
 		}
 	}
 
-	session := newSharedTranscode(startSec)
+	session := newSharedTranscode(startSec, isLive)
 	if err := session.start(args); err != nil {
 		h.mu.Unlock()
 		return nil, nil, err
@@ -183,6 +206,7 @@ type transcodeReader struct {
 
 type sharedTranscode struct {
 	startSec    float64
+	isLive      bool
 	maxBuffered int
 
 	mu        sync.Mutex
@@ -198,9 +222,10 @@ type sharedTranscode struct {
 	idleTimer *time.Timer
 }
 
-func newSharedTranscode(startSec float64) *sharedTranscode {
+func newSharedTranscode(startSec float64, isLive bool) *sharedTranscode {
 	s := &sharedTranscode{
 		startSec:    startSec,
+		isLive:      isLive,
 		maxBuffered: transcodeMaxBuffered,
 		joinable:    true,
 		readers:     make(map[*transcodeReader]struct{}),
@@ -297,7 +322,7 @@ func (s *sharedTranscode) attach() *transcodeReader {
 }
 
 func (s *sharedTranscode) attachLocked() *transcodeReader {
-	if s.stopped || !s.joinable {
+	if s.stopped || !s.joinable || (s.done && s.total == 0) || (s.isLive && s.done) {
 		return nil
 	}
 	if s.idleTimer != nil {
