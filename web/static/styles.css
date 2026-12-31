@@ -2037,3 +2037,40 @@ input[type="checkbox"].switch-input.switch-fallback:checked::after {
   justify-content: space-between;
   gap: 8px;
 }
+
+.share-dialog {
+  max-width: 360px;
+}
+
+.share-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.share-qr-wrap {
+  padding: 12px;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.share-qr-img {
+  display: block;
+  width: 220px;
+  height: 220px;
+}
+
+.share-url-input {
+  width: 100%;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.share-copy-btn {
+  width: 100%;
+  justify-content: center;
+}

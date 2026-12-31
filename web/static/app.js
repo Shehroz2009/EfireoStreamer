@@ -14,6 +14,11 @@
     btnDismissCA: $("btn-dismiss-ca"),
     viewerCount: $("viewer-count"),
     btnCopyLink: $("btn-copy-link"),
+    shareModal: $("share-modal"),
+    btnShareClose: $("btn-share-close"),
+    shareQrImg: $("share-qr-img"),
+    shareUrlInput: $("share-url-input"),
+    btnShareCopy: $("btn-share-copy"),
 
     stage: $("stage"),
     video: $("video-player"),
@@ -2400,17 +2405,94 @@
       }
     });
 
-    el.btnCopyLink.addEventListener("click", async () => {
-      const shareUrl = (lanUrls.length > 0 && (location.hostname === "localhost" || location.hostname === "127.0.0.1"))
+    function getShareURL() {
+      return (lanUrls.length > 0 && (location.hostname === "localhost" || location.hostname === "127.0.0.1"))
         ? lanUrls[0]
         : window.location.origin + "/";
-      try {
-        await navigator.clipboard.writeText(shareUrl);
-        showToast(`Ссылка скопирована: ${shareUrl}`);
-      } catch (_e) {
+    }
+
+    function openShareModal() {
+      const shareUrl = getShareURL();
+      if (!el.shareModal || !el.shareQrImg || !el.shareUrlInput) {
         showToast(`Адрес эфира: ${shareUrl}`);
+        return;
       }
+      el.shareUrlInput.value = shareUrl;
+      el.shareQrImg.src = `/api/qr?text=${encodeURIComponent(shareUrl)}`;
+      if (el.btnShareCopy) {
+        el.btnShareCopy.textContent = "Копировать";
+      }
+      el.shareModal.hidden = false;
+    }
+
+    function closeShareModal() {
+      if (el.shareModal) {
+        el.shareModal.hidden = true;
+      }
+    }
+
+    async function copyTextToClipboard(text) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (_e) {}
+      }
+      if (el.shareUrlInput) {
+        try {
+          el.shareUrlInput.focus();
+          el.shareUrlInput.select();
+          el.shareUrlInput.setSelectionRange(0, text.length);
+          if (document.execCommand && document.execCommand("copy")) {
+            return true;
+          }
+        } catch (_e) {}
+      }
+      return false;
+    }
+
+    el.btnCopyLink.addEventListener("click", () => {
+      openShareModal();
     });
+
+    if (el.btnShareClose) {
+      el.btnShareClose.addEventListener("click", closeShareModal);
+    }
+
+    if (el.shareModal) {
+      el.shareModal.addEventListener("click", (e) => {
+        if (e.target === el.shareModal) {
+          closeShareModal();
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !el.shareModal.hidden) {
+          closeShareModal();
+        }
+      });
+    }
+
+    if (el.shareUrlInput) {
+      el.shareUrlInput.addEventListener("click", () => {
+        el.shareUrlInput.select();
+      });
+    }
+
+    if (el.btnShareCopy) {
+      el.btnShareCopy.addEventListener("click", async () => {
+        const shareUrl = el.shareUrlInput ? el.shareUrlInput.value : getShareURL();
+        const ok = await copyTextToClipboard(shareUrl);
+        if (ok) {
+          el.btnShareCopy.textContent = "Скопировано ✓";
+          showToast(`Ссылка скопирована: ${shareUrl}`);
+          setTimeout(() => {
+            if (el.btnShareCopy) el.btnShareCopy.textContent = "Копировать";
+          }, 1800);
+        } else {
+          showToast(`Адрес эфира: ${shareUrl}`);
+        }
+      });
+    }
 
     // Media element listeners
     [el.audio, el.video].forEach((m) => {

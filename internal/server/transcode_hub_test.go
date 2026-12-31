@@ -300,3 +300,31 @@ func TestBuildTranscodeArgsLiveRadioLowLatency(t *testing.T) {
 		}
 	}
 }
+
+func TestQREndpoint(t *testing.T) {
+	srv := newTestServer(t)
+
+	// Missing text -> 400
+	req := httptest.NewRequest(http.MethodGet, "/api/qr", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing text, got %d", rec.Code)
+	}
+
+	// Valid URL -> crisp SVG
+	req = httptest.NewRequest(http.MethodGet, "/api/qr?text=http://192.168.1.10:8080/", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	ct := rec.Header().Get("Content-Type")
+	if !strings.Contains(ct, "image/svg+xml") {
+		t.Fatalf("expected image/svg+xml content type, got %q", ct)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "<svg") || !strings.Contains(body, "<path") {
+		t.Fatalf("expected valid SVG QR body, got: %.120s", body)
+	}
+}

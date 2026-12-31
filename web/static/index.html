@@ -481,6 +481,24 @@
     </div>
   </div>
 
+  <div id="share-modal" class="fs-modal share-modal" role="dialog" aria-modal="true" aria-label="Поделиться трансляцией" hidden>
+    <div class="fs-dialog share-dialog">
+      <div class="fs-head">
+        <div class="fs-head-left">
+          <strong>Поделиться эфиром</strong>
+        </div>
+        <button type="button" id="btn-share-close" class="icon-btn ca-close" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="share-body">
+        <div class="share-qr-wrap">
+          <img id="share-qr-img" class="share-qr-img" width="220" height="220" alt="QR-код для подключения к эфиру">
+        </div>
+        <input type="text" id="share-url-input" class="text-input share-url-input" readonly aria-label="Ссылка на трансляцию">
+        <button type="button" id="btn-share-copy" class="primary-btn share-copy-btn">Копировать</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/assets/app.js" defer></script>
 </body>
 </html>

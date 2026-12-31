@@ -22,6 +22,8 @@ import (
 	"lanstream/internal/player"
 	"lanstream/internal/sysaudio"
 	"lanstream/internal/webrtcstream"
+
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 const (
@@ -119,6 +121,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/whoami", s.handleWhoAmI)
 	s.mux.HandleFunc("/api/tls-check", s.handleTLSCheck)
 	s.mux.HandleFunc("/api/time", s.handleTime)
+	s.mux.HandleFunc("/api/qr", s.handleQR)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
 	s.mux.HandleFunc("/api/webrtc/offer", s.handleWebRTCOffer)
@@ -233,6 +236,43 @@ func (s *Server) handleTime(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]float64{
 		"serverTimeMs": float64(time.Now().UnixNano()) / 1e6,
 	})
+}
+
+// handleQR renders a crisp offline SVG QR code for the given text query parameter.
+func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	text := strings.TrimSpace(r.URL.Query().Get("text"))
+	if text == "" || len(text) > 512 {
+		http.Error(w, "invalid text parameter", http.StatusBadRequest)
+		return
+	}
+	q, err := qrcode.New(text, qrcode.Medium)
+	if err != nil {
+		http.Error(w, "failed to generate QR code", http.StatusInternalServerError)
+		return
+	}
+	bitmap := q.Bitmap()
+	size := len(bitmap)
+	var path strings.Builder
+	for y, row := range bitmap {
+		for x, dark := range row {
+			if dark {
+				fmt.Fprintf(&path, "M%d %dh1v1h-1z", x, y)
+			}
+		}
+	}
+	var svg strings.Builder
+	fmt.Fprintf(&svg, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" shape-rendering="crispEdges">`, size, size)
+	fmt.Fprintf(&svg, `<rect width="%d" height="%d" fill="#ffffff"/>`, size, size)
+	fmt.Fprintf(&svg, `<path d="%s" fill="#111111"/>`, path.String())
+	svg.WriteString(`</svg>`)
+
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_, _ = w.Write([]byte(svg.String()))
 }
 
 var speedtestBuf = make([]byte, 64*1024)
