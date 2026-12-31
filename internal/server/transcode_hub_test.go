@@ -3,7 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -30,17 +33,17 @@ func readAllFromTranscode(ctx context.Context, s *sharedTranscode, rd *transcode
 }
 
 func TestCanJoin(t *testing.T) {
-	if !canJoin(10, 10.8) {
-		t.Fatalf("expected canJoin(10, 10.8) to be true")
+	if !canJoin(10, 10.04) {
+		t.Fatalf("expected canJoin(10, 10.04) to be true")
 	}
-	if canJoin(10, 11.5) {
-		t.Fatalf("expected canJoin(10, 11.5) to be false")
+	if canJoin(10, 10.2) {
+		t.Fatalf("expected canJoin(10, 10.2) to be false")
 	}
 }
 
 func TestSharedTranscodeLateJoinerGetsFullStream(t *testing.T) {
 	pr, pw := io.Pipe()
-	s := newSharedTranscode(0, false)
+	s := newSharedTranscode(0, false, false)
 	go s.pump(pr)
 
 	rdA := s.attach()
@@ -97,7 +100,7 @@ func TestSharedTranscodeLateJoinerGetsFullStream(t *testing.T) {
 
 func TestSharedTranscodeTrimDisablesJoin(t *testing.T) {
 	pr, pw := io.Pipe()
-	s := newSharedTranscode(0, false)
+	s := newSharedTranscode(0, false, false)
 	s.maxBuffered = 16
 	go s.pump(pr)
 
@@ -169,7 +172,7 @@ func TestSharedTranscodeTrimDisablesJoin(t *testing.T) {
 }
 
 func TestReadUnblocksOnContextCancel(t *testing.T) {
-	s := newSharedTranscode(0, false)
+	s := newSharedTranscode(0, false, false)
 	rd := s.attach()
 	if rd == nil {
 		t.Fatalf("expected reader to attach")
@@ -205,7 +208,7 @@ func TestReadUnblocksOnContextCancel(t *testing.T) {
 }
 
 func TestTranscodeHubDoesNotReuseFailedZeroByteSession(t *testing.T) {
-	s := newSharedTranscode(0, false)
+	s := newSharedTranscode(0, false, false)
 	s.mu.Lock()
 	s.done = true
 	s.total = 0
@@ -218,7 +221,7 @@ func TestTranscodeHubDoesNotReuseFailedZeroByteSession(t *testing.T) {
 }
 
 func TestTranscodeHubDoesNotReuseFinishedLiveSession(t *testing.T) {
-	s := newSharedTranscode(0, true)
+	s := newSharedTranscode(0, true, true)
 	s.mu.Lock()
 	s.done = true
 	s.total = 1024
@@ -227,6 +230,49 @@ func TestTranscodeHubDoesNotReuseFinishedLiveSession(t *testing.T) {
 	if rd != nil {
 		s.detach(rd)
 		t.Fatalf("expected attachLocked() to return nil for finished live session")
+	}
+}
+
+func TestTranscodeHubLiveAudioJoinsAtLiveEdge(t *testing.T) {
+	s := newSharedTranscode(0, true, true)
+	s.mu.Lock()
+	s.data = make([]byte, 32768)
+	s.total = 32768
+	rd := s.attachLocked()
+	s.mu.Unlock()
+	if rd == nil {
+		t.Fatalf("expected attachLocked() to succeed for active live audio session")
+	}
+	defer s.detach(rd)
+	want := int64(32768 - liveEdgeBackBytes)
+	if rd.pos != want {
+		t.Fatalf("expected late live audio reader to start at %d, got %d", want, rd.pos)
+	}
+}
+
+func TestTimeEndpoint(t *testing.T) {
+	srv := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/time", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	cc := rec.Header().Get("Cache-Control")
+	if !strings.Contains(cc, "no-store") {
+		t.Fatalf("expected Cache-Control containing no-store, got %q", cc)
+	}
+	var payload struct {
+		ServerTimeMs float64 `json:"serverTimeMs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	nowMs := float64(time.Now().UnixNano()) / 1e6
+	diff := payload.ServerTimeMs - nowMs
+	if diff < -5000 || diff > 5000 {
+		t.Fatalf("serverTimeMs out of range: got %f, now %f", payload.ServerTimeMs, nowMs)
 	}
 }
 

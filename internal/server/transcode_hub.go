@@ -16,9 +16,10 @@ import (
 
 const (
 	transcodeIdleGrace     = 5 * time.Second
-	transcodeJoinTolerance = 1.0      // seconds
+	transcodeJoinTolerance = 0.05     // seconds (tight tolerance prevents ~1s sync offsets)
 	transcodeMaxBuffered   = 48 << 20 // bytes retained per session
 	transcodeReadChunkSize = 64 * 1024
+	liveEdgeBackBytes      = 8192 // start late-joining live audio near live edge
 )
 
 type transcodeKey struct {
@@ -67,7 +68,8 @@ func (h *transcodeHub) Serve(w http.ResponseWriter, r *http.Request, track media
 	args, contentType := buildTranscodeArgs(track, startSec, quality)
 	key := transcodeKey{trackID: track.ID, quality: quality}
 
-	session, rd, err := h.acquire(key, startSec, track.IsLive, args)
+	isLiveAudio := track.IsLive && contentType == "audio/mpeg"
+	session, rd, err := h.acquire(key, startSec, track.IsLive, isLiveAudio, args)
 	if err != nil {
 		return err
 	}
@@ -130,7 +132,7 @@ func (h *transcodeHub) Serve(w http.ResponseWriter, r *http.Request, track media
 	}
 }
 
-func (h *transcodeHub) acquire(key transcodeKey, startSec float64, isLive bool, args []string) (*sharedTranscode, *transcodeReader, error) {
+func (h *transcodeHub) acquire(key transcodeKey, startSec float64, isLive, isLiveAudio bool, args []string) (*sharedTranscode, *transcodeReader, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -146,7 +148,7 @@ func (h *transcodeHub) acquire(key transcodeKey, startSec float64, isLive bool, 
 		}
 	}
 
-	session := newSharedTranscode(startSec, isLive)
+	session := newSharedTranscode(startSec, isLive, isLiveAudio)
 	if err := session.start(args); err != nil {
 		h.mu.Unlock()
 		return nil, nil, err
@@ -207,6 +209,7 @@ type transcodeReader struct {
 type sharedTranscode struct {
 	startSec    float64
 	isLive      bool
+	isLiveAudio bool
 	maxBuffered int
 
 	mu        sync.Mutex
@@ -222,10 +225,11 @@ type sharedTranscode struct {
 	idleTimer *time.Timer
 }
 
-func newSharedTranscode(startSec float64, isLive bool) *sharedTranscode {
+func newSharedTranscode(startSec float64, isLive, isLiveAudio bool) *sharedTranscode {
 	s := &sharedTranscode{
 		startSec:    startSec,
 		isLive:      isLive,
+		isLiveAudio: isLiveAudio,
 		maxBuffered: transcodeMaxBuffered,
 		joinable:    true,
 		readers:     make(map[*transcodeReader]struct{}),
@@ -329,7 +333,14 @@ func (s *sharedTranscode) attachLocked() *transcodeReader {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
 	}
-	rd := &transcodeReader{pos: 0}
+	startPos := int64(0)
+	if s.isLiveAudio && s.total > 0 {
+		startPos = s.total - liveEdgeBackBytes
+		if startPos < s.base {
+			startPos = s.base
+		}
+	}
+	rd := &transcodeReader{pos: startPos}
 	s.readers[rd] = struct{}{}
 	return rd
 }

@@ -1644,6 +1644,47 @@ input[type="checkbox"].switch-input.switch-fallback:checked::after {
   width: 100%;
 }
 
+.sync-offset-row {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+
+.sync-offset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sync-offset-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.sync-status-badge {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: rgba(255, 255, 255, 0.06);
+  opacity: 0.9;
+}
+
+.sync-offset-controls {
+  display: grid;
+  grid-template-columns: 1fr 64px auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.sync-reset-btn {
+  padding: 3px 8px;
+  font-size: 0.74rem;
+}
+
 .queue-votes {
   display: inline-flex;
   align-items: center;

@@ -118,6 +118,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("/api/whoami", s.handleWhoAmI)
 	s.mux.HandleFunc("/api/tls-check", s.handleTLSCheck)
+	s.mux.HandleFunc("/api/time", s.handleTime)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
 	s.mux.HandleFunc("/api/webrtc/offer", s.handleWebRTCOffer)
@@ -217,6 +218,20 @@ func (s *Server) handleWebRTCOffer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"type": "answer",
 		"sdp":  answerSDP,
+	})
+}
+
+// handleTime returns sub-millisecond server epoch time for NTP-style client clock sync.
+func (s *Server) handleTime(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
+	writeJSON(w, http.StatusOK, map[string]float64{
+		"serverTimeMs": float64(time.Now().UnixNano()) / 1e6,
 	})
 }
 

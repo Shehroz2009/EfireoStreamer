@@ -45,6 +45,10 @@
     eqCard: $("eq-card"),
     eqBands: $("eq-bands"),
     btnEqReset: $("btn-eq-reset"),
+    syncStatusText: $("sync-status-text"),
+    syncOffsetSlider: $("sync-offset-slider"),
+    syncOffsetVal: $("sync-offset-val"),
+    btnSyncOffsetReset: $("btn-sync-offset-reset"),
     requestsCard: $("requests-card"),
     requestsList: $("requests-list"),
     btnRequestsClear: $("btn-requests-clear"),
@@ -192,11 +196,26 @@
     try { return localStorage.getItem("lanstream_local_quality") || "auto"; } catch (_e) { return "auto"; }
   }
 
+  function loadSyncOffsetMs() {
+    try {
+      const v = Number(localStorage.getItem("lanstream_sync_offset_ms") || "0");
+      if (!Number.isFinite(v)) return 0;
+      return Math.max(-500, Math.min(500, Math.round(v)));
+    } catch (_e) {
+      return 0;
+    }
+  }
+
+  function saveSyncOffsetMs(ms) {
+    try { localStorage.setItem("lanstream_sync_offset_ms", String(ms)); } catch (_e) {}
+  }
+
   const QUALITY_RANK = { original: 4, "720p": 3, "480p": 2, "360p": 1, audio: 0 };
 
   const clientId = getOrCreateClientId();
   let viewerName = loadViewerName();
   let manualQuality = loadLocalQuality();
+  let localSyncOffsetMs = loadSyncOffsetMs();
   let autoCapQuality = "original";
   let speedTestStarted = false;
   let myVotes = {};
@@ -228,6 +247,13 @@
   let lastMediaLoadMs = 0;
   let activeLoadToken = 0;
   let serverOffsetMs = 0;
+  let clockSynced = false;
+  let clockAnchorPerfMs = 0;
+  let clockAnchorServerMs = 0;
+  let clockSamples = [];
+  let lastClockRttMs = 0;
+  let lastHardSeekMs = 0;
+  let lastSyncErrMs = 0;
   let currentTrackID = null;
   let currentMode = null;
   let currentQuality = "original";
@@ -563,20 +589,196 @@
     return el.audio;
   }
 
+  function nowServerMs() {
+    if (clockSynced && window.performance && typeof performance.now === "function") {
+      return clockAnchorServerMs + (performance.now() - clockAnchorPerfMs);
+    }
+    return Date.now() + serverOffsetMs;
+  }
+
+  async function sampleServerClockOnce() {
+    if (!window.performance || typeof performance.now !== "function") return false;
+    try {
+      const t0 = performance.now();
+      const res = await fetch(`/api/time?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return false;
+      const data = await res.json();
+      const t3 = performance.now();
+      if (!data || typeof data.serverTimeMs !== "number" || !Number.isFinite(data.serverTimeMs)) {
+        return false;
+      }
+      const rtt = Math.max(0, t3 - t0);
+      const serverAtT3 = data.serverTimeMs + rtt / 2;
+      const offset = serverAtT3 - t3;
+      clockSamples.push({ rtt, offset, t3, serverAtT3 });
+      if (clockSamples.length > 12) {
+        clockSamples.shift();
+      }
+      let best = clockSamples[0];
+      for (let i = 1; i < clockSamples.length; i++) {
+        if (clockSamples[i].rtt < best.rtt) {
+          best = clockSamples[i];
+        }
+      }
+      clockAnchorPerfMs = best.t3;
+      clockAnchorServerMs = best.serverAtT3;
+      serverOffsetMs = Math.round(best.serverAtT3 - Date.now());
+      lastClockRttMs = best.rtt;
+      clockSynced = true;
+      updateSyncReadout();
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  async function syncServerClock(count = 5) {
+    for (let i = 0; i < count; i++) {
+      await sampleServerClockOnce();
+      if (i + 1 < count) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
+
+  function isTimeBuffered(mediaEl, sec) {
+    if (!mediaEl || !mediaEl.buffered || sec < 0) return false;
+    for (let i = 0; i < mediaEl.buffered.length; i++) {
+      if (sec >= mediaEl.buffered.start(i) && sec <= mediaEl.buffered.end(i) - 0.15) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function updateSyncReadout() {
+    const sign = lastSyncErrMs > 0 ? "+" : "";
+    const rttText = clockSynced ? `RTT ${Math.round(lastClockRttMs)} мс` : "нет NTP";
+    const text = `${sign}${lastSyncErrMs} мс • ${rttText}`;
+    if (el.syncStatusText) {
+      el.syncStatusText.textContent = text;
+    }
+    if (el.btnResync) {
+      el.btnResync.title = `Синхронизация: ${text}`;
+    }
+  }
+
+  function initSyncOffsetUI() {
+    if (!el.syncOffsetSlider) return;
+    const renderVal = () => {
+      const v = localSyncOffsetMs;
+      el.syncOffsetSlider.value = String(v);
+      syncSliderCSS(el.syncOffsetSlider);
+      if (el.syncOffsetVal) {
+        el.syncOffsetVal.textContent = `${v > 0 ? "+" : ""}${v} мс`;
+      }
+    };
+    renderVal();
+    el.syncOffsetSlider.addEventListener("input", () => {
+      localSyncOffsetMs = Math.max(-500, Math.min(500, Math.round(Number(el.syncOffsetSlider.value) || 0)));
+      saveSyncOffsetMs(localSyncOffsetMs);
+      renderVal();
+    });
+    if (el.btnSyncOffsetReset) {
+      el.btnSyncOffsetReset.addEventListener("click", () => {
+        localSyncOffsetMs = 0;
+        saveSyncOffsetMs(0);
+        renderVal();
+      });
+    }
+    updateSyncReadout();
+  }
+
   function expectedPosition() {
     if (!state) return 0;
     if (state.mode !== "media") return 0;
     if (state.currentTrack && state.currentTrack.isLive) return 0;
     let pos = state.position || 0;
     if (state.playing) {
-      const nowServerMs = Date.now() + serverOffsetMs;
-      const elapsedSec = Math.max(0, (nowServerMs - state.serverTimeMs) / 1000);
+      const elapsedSec = Math.max(0, (nowServerMs() - state.serverTimeMs) / 1000);
       pos += elapsedSec * (state.rate || 1);
+      if (audioCtx && typeof audioCtx.outputLatency === "number" && audioCtx.outputLatency > 0 && audioCtx.outputLatency < 0.5) {
+        pos += audioCtx.outputLatency;
+      }
+      if (localSyncOffsetMs !== 0) {
+        pos += localSyncOffsetMs / 1000;
+      }
     }
     if (state.currentTrack && state.currentTrack.duration > 0) {
       pos = Math.min(pos, state.currentTrack.duration);
     }
     return Math.max(0, pos);
+  }
+
+  function runSyncPLL() {
+    if (!state || state.mode !== "media" || !state.playing || useWebRTC) return;
+    const track = state.currentTrack;
+    if (!track || track.isLive) return;
+    const active = activeMediaEl();
+    if (!active || active.paused || active.readyState < 2 || active.seeking || active.ended) return;
+
+    active.preservesPitch = true;
+    active.mozPreservesPitch = true;
+    active.webkitPreservesPitch = true;
+
+    const baseRate = state.rate || 1;
+    const targetPos = expectedPosition();
+    const isTranscoded = active.dataset.transcoded === "1";
+    const offset = isTranscoded ? Number(active.dataset.transcodeOffset || "0") : 0;
+    const actualPos = offset + (active.currentTime || 0);
+    const err = actualPos - targetPos;
+    lastSyncErrMs = Math.round(err * 1000);
+    updateSyncReadout();
+
+    const absErr = Math.abs(err);
+    if (absErr <= 0.025) {
+      if (Math.abs(active.playbackRate - baseRate) > 0.001) {
+        active.playbackRate = baseRate;
+      }
+      return;
+    }
+
+    if (absErr <= 0.45) {
+      const delta = Math.max(-0.08, Math.min(0.08, -err * 0.35));
+      active.playbackRate = baseRate * (1 + delta);
+      return;
+    }
+
+    if (Date.now() - lastHardSeekMs <= 1500) return;
+
+    if (!isTranscoded) {
+      const dur = track.duration > 0
+        ? track.duration
+        : (Number.isFinite(active.duration) && active.duration > 0 ? active.duration : 0);
+      const seekTo = Math.max(0, dur > 1 ? Math.min(targetPos + 0.04, dur - 0.5) : targetPos + 0.04);
+      try {
+        active.currentTime = seekTo;
+        active.playbackRate = baseRate;
+        lastHardSeekMs = Date.now();
+      } catch (_e) {}
+      return;
+    }
+
+    const targetLocal = targetPos - offset;
+    if (targetLocal >= 0 && isTimeBuffered(active, targetLocal)) {
+      try {
+        active.currentTime = targetLocal;
+        active.playbackRate = baseRate;
+        lastHardSeekMs = Date.now();
+      } catch (_e) {}
+      return;
+    }
+
+    if (absErr <= 2.5) {
+      const delta = Math.max(-0.10, Math.min(0.10, -err * 0.4));
+      active.playbackRate = baseRate * (1 + delta);
+      return;
+    }
+
+    if (Date.now() - lastMediaLoadMs > 6000) {
+      lastHardSeekMs = Date.now();
+      syncMediaPlayback(true);
+    }
   }
 
   function applyLocalVolume() {
@@ -912,10 +1114,11 @@
 
     // Detect host seek/jump while playing a transcoded stream
     let transcodedSeekNeeded = false;
-    if (!isLive && !trackChanged && !qualityChanged && needsTranscode && active.dataset.transcoded === "1" && (Date.now() - lastMediaLoadMs > 8000)) {
+    if (!isLive && !trackChanged && !qualityChanged && needsTranscode && active.dataset.transcoded === "1" && (Date.now() - lastMediaLoadMs > 6000)) {
       const offset = Number(active.dataset.transcodeOffset || "0");
       const actualPos = offset + (active.currentTime || 0);
-      if (active.readyState >= 1 && Math.abs(actualPos - targetPos) > 2.6) {
+      const targetLocal = targetPos - offset;
+      if (active.readyState >= 1 && Math.abs(actualPos - targetPos) > 2.5 && !(targetLocal >= 0 && isTimeBuffered(active, targetLocal))) {
         transcodedSeekNeeded = true;
       }
     }
@@ -930,12 +1133,13 @@
       // Hard-reset element first so old cached/buffered track is dropped immediately
       resetMediaElement(active);
 
+      const startGrid = isLive ? 0 : (targetPos < 3.0 ? 0 : Math.floor(targetPos));
       const cacheBust = `v=${state.version}&t=${Date.now()}`;
       const srcUrl = needsTranscode
-        ? `/api/media/${track.id}?transcode=1&quality=${encodeURIComponent(effQuality)}&start=${targetPos.toFixed(1)}&${cacheBust}`
+        ? `/api/media/${track.id}?transcode=1&quality=${encodeURIComponent(effQuality)}&start=${startGrid.toFixed(1)}&${cacheBust}`
         : `/api/media/${track.id}?quality=original&${cacheBust}`;
       active.dataset.transcoded = needsTranscode ? "1" : "0";
-      active.dataset.transcodeOffset = needsTranscode ? String(targetPos) : "0";
+      active.dataset.transcodeOffset = needsTranscode ? String(startGrid) : "0";
       active.src = srcUrl;
       active.load();
 
@@ -945,16 +1149,6 @@
           tryPlay(active);
         }
       }, { once: true });
-
-      if (needsTranscode && !isLive) {
-        active.addEventListener("playing", () => {
-          if (myToken !== activeLoadToken) return;
-          const lag = expectedPosition() - Number(active.dataset.transcodeOffset || "0");
-          if (lag > 0 && lag < 15) {
-            active.dataset.transcodeOffset = String(expectedPosition() - (active.currentTime || 0));
-          }
-        }, { once: true });
-      }
 
       if (!needsTranscode) {
         const seekOnceReady = () => {
@@ -1002,7 +1196,8 @@
     }
 
     const targetRate = state.rate || 1;
-    if (Math.abs(active.playbackRate - targetRate) > 0.01) {
+    const pllSteering = Math.abs(active.playbackRate - targetRate) <= 0.12 && active.readyState >= 2 && !active.paused && !isLive;
+    if (!pllSteering && Math.abs(active.playbackRate - targetRate) > 0.01) {
       active.playbackRate = targetRate;
     }
 
@@ -1603,7 +1798,7 @@
   function updateClockDisplays() {
     if (!state) return;
 
-    const uptimeSec = Math.max(0, (Date.now() + serverOffsetMs - state.startedAtMs) / 1000);
+    const uptimeSec = Math.max(0, (nowServerMs() - state.startedAtMs) / 1000);
     el.streamUptime.textContent = `В эфире ${formatTime(uptimeSec)}`;
 
     if (state.mode === "system-audio" || (state.currentTrack && state.currentTrack.isLive)) {
@@ -1803,7 +1998,9 @@
     }
     lastStateVersion = snap.version || 0;
     lastServerSignalMs = Date.now();
-    serverOffsetMs = snap.serverTimeMs - Date.now();
+    if (!clockSynced) {
+      serverOffsetMs = snap.serverTimeMs - Date.now();
+    }
     state = snap;
     if (el.toggleTokenless) {
       el.toggleTokenless.checked = tokenlessGranted;
@@ -1908,7 +2105,9 @@
         } else if (msg.type === "viewers" && msg.data) {
           renderViewers(msg.data);
         } else if (msg.type === "ping" && msg.data && msg.data.serverTimeMs) {
-          serverOffsetMs = msg.data.serverTimeMs - Date.now();
+          if (!clockSynced) {
+            serverOffsetMs = msg.data.serverTimeMs - Date.now();
+          }
         }
       } catch (_e) {}
     };
@@ -1960,7 +2159,9 @@
       try {
         const data = JSON.parse(ev.data);
         if (data && data.serverTimeMs) {
-          serverOffsetMs = data.serverTimeMs - Date.now();
+          if (!clockSynced) {
+            serverOffsetMs = data.serverTimeMs - Date.now();
+          }
         }
       } catch (_e) {}
     });
@@ -2120,6 +2321,7 @@
     });
 
     el.btnResync.addEventListener("click", async () => {
+      await syncServerClock(5);
       await fetchState();
       syncMediaPlayback(true);
       showToast("Синхронизировано с эфиром");
@@ -2625,6 +2827,7 @@
     setupToolbarFallback();
     setupSwitchFallback();
     buildEqUI();
+    initSyncOffsetUI();
     wireEvents();
 
     if (el.btnRequestsClear) {
@@ -2753,6 +2956,7 @@
 
     updateHostVisibility();
     await fetchState();
+    await syncServerClock(5);
     loadMyVotes();
     runSpeedAutoTest();
     if (isHost && isControlRoute) {
@@ -2760,6 +2964,8 @@
     }
     connectRealtime();
 
+    setInterval(runSyncPLL, 200);
+    setInterval(() => { sampleServerClockOnce(); }, 8000);
     setInterval(updateClockDisplays, 500);
     setInterval(() => {
       const staleMs = Date.now() - lastServerSignalMs;

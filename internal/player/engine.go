@@ -331,7 +331,7 @@ func (e *Engine) snapshotLocked(now time.Time) Snapshot {
 		Muted:             e.muted,
 		Volume:            e.volume,
 		Quality:           e.quality,
-		Position:          math.Round(e.currentPositionLocked(now)*100) / 100,
+		Position:          math.Round(e.currentPositionLocked(now)*1000) / 1000,
 		Rate:              e.rate,
 		Shuffle:           e.shuffle,
 		Repeat:            e.repeat,

@@ -415,6 +415,19 @@
           </div>
           <button type="button" id="btn-eq-reset" class="header-btn">Сбросить</button>
         </div>
+        <div class="sync-offset-row">
+          <div class="sync-offset-head">
+            <span class="sync-offset-label">Синхронизация (это устройство)</span>
+            <span id="sync-status-text" class="sync-status-badge tabular">Калибровка…</span>
+          </div>
+          <div class="sync-offset-controls">
+            <label class="sr-only" for="sync-offset-slider">Смещение синхронизации в миллисекундах</label>
+            <input type="range" id="sync-offset-slider" class="range-slider eq-band-slider" min="-500" max="500" step="5" value="0">
+            <span id="sync-offset-val" class="eq-band-val tabular">0 мс</span>
+            <button type="button" id="btn-sync-offset-reset" class="header-btn sync-reset-btn">0 мс</button>
+          </div>
+          <span class="host-hint">Подстройте, если колонка или Bluetooth чуть спешит/отстаёт (сохраняется на устройстве)</span>
+        </div>
         <div id="eq-bands" class="eq-bands"></div>
       </div>
 
