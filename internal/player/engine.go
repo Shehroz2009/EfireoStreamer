@@ -101,6 +101,7 @@ type Engine struct {
 	viewerMap         map[string]*viewerRecord
 	grantedClients    map[string]bool
 	requests          map[int]*requestRecord
+	nextTrackID       int
 	tokenlessGranted  bool
 	nextViewerID      int
 	viewerVersion     uint64
@@ -162,6 +163,13 @@ func NewEngine(cfg Config) *Engine {
 		order[i] = i
 	}
 
+	nextID := 0
+	for _, t := range tracksCopy {
+		if t.ID >= nextID {
+			nextID = t.ID + 1
+		}
+	}
+
 	e := &Engine{
 		mode:              cfg.Mode,
 		streamTitle:       cfg.StreamTitle,
@@ -183,6 +191,7 @@ func NewEngine(cfg Config) *Engine {
 		viewerMap:         make(map[string]*viewerRecord),
 		grantedClients:    make(map[string]bool),
 		requests:          make(map[int]*requestRecord),
+		nextTrackID:       nextID,
 		tokenlessGranted:  cfg.TokenlessGranted,
 		transcodeEnabled:  cfg.TranscodeEnabled,
 		mediaHLSEnabled:   cfg.MediaHLSEnabled,
@@ -230,7 +239,7 @@ func (e *Engine) checkAutoAdvance() {
 		return
 	}
 	cur := e.currentTrackLocked()
-	if cur == nil || cur.Duration <= 0 {
+	if cur == nil || cur.IsLive || cur.Duration <= 0 {
 		e.mu.Unlock()
 		return
 	}
@@ -801,7 +810,7 @@ func (e *Engine) ReportTrackDuration(trackID int, duration float64) {
 func (e *Engine) ReportTrackEnded(trackID int) {
 	e.mu.Lock()
 	cur := e.currentTrackLocked()
-	if cur == nil || cur.ID != trackID || !e.playing {
+	if cur == nil || cur.IsLive || cur.ID != trackID || !e.playing {
 		e.mu.Unlock()
 		return
 	}
@@ -816,6 +825,85 @@ func (e *Engine) ReportTrackEnded(trackID int) {
 	snap := e.snapshotLocked(now)
 	e.mu.Unlock()
 	e.broadcast(snap)
+}
+
+// AppendTracks adds new local or remote tracks to the active queue dynamically.
+// If playNow is true or the queue was empty, playback jumps immediately to the first added track.
+func (e *Engine) AppendTracks(newTracks []media.Track, playNow bool) (Snapshot, []media.Track) {
+	e.mu.Lock()
+	now := time.Now()
+	if len(newTracks) == 0 {
+		snap := e.snapshotLocked(now)
+		e.mu.Unlock()
+		return snap, nil
+	}
+
+	wasEmpty := len(e.order) == 0
+	firstOrderPos := len(e.order)
+	added := make([]media.Track, 0, len(newTracks))
+
+	for _, t := range newTracks {
+		t.ID = e.nextTrackID
+		e.nextTrackID++
+		idx := len(e.tracks)
+		e.tracks = append(e.tracks, t)
+		e.order = append(e.order, idx)
+		added = append(added, t)
+	}
+
+	if e.mode == ModeMedia && (playNow || wasEmpty) {
+		e.cursor = firstOrderPos
+		e.position = 0
+		e.playing = true
+		e.updatedAt = now
+	}
+	e.version++
+	snap := e.snapshotLocked(now)
+	e.mu.Unlock()
+	e.broadcast(snap)
+	return snap, added
+}
+
+// RemoveTrack removes a track from the active playback order and request list.
+func (e *Engine) RemoveTrack(trackID int) Snapshot {
+	e.mu.Lock()
+	now := time.Now()
+	if e.requests != nil {
+		delete(e.requests, trackID)
+	}
+	trackIdx := -1
+	for i, t := range e.tracks {
+		if t.ID == trackID {
+			trackIdx = i
+			break
+		}
+	}
+	if trackIdx >= 0 {
+		for pos, idx := range e.order {
+			if idx == trackIdx {
+				e.order = append(e.order[:pos], e.order[pos+1:]...)
+				if len(e.order) == 0 {
+					e.cursor = 0
+					e.position = 0
+					e.playing = false
+				} else if pos < e.cursor {
+					e.cursor--
+				} else if pos == e.cursor {
+					if e.cursor >= len(e.order) {
+						e.cursor = len(e.order) - 1
+					}
+					e.position = 0
+				}
+				e.updatedAt = now
+				break
+			}
+		}
+	}
+	e.version++
+	snap := e.snapshotLocked(now)
+	e.mu.Unlock()
+	e.broadcast(snap)
+	return snap
 }
 
 // AddViewer increments the live viewer count and notifies listeners.

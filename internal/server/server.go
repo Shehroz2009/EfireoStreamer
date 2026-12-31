@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lanstream/internal/hls"
@@ -52,6 +53,8 @@ type Server struct {
 	transcodes *transcodeHub
 	pinGuard   *pinGuard
 	coverCache *coverCacheStore
+	uploadMu   sync.Mutex
+	uploadDir  string
 }
 
 // New creates a configured HTTP streaming server.
@@ -73,13 +76,20 @@ func New(cfg Config) *Server {
 	return s
 }
 
-// Close stops background shared transcoding processes and WebRTC hub.
+// Close stops background shared transcoding processes, WebRTC hub, and removes temp uploads.
 func (s *Server) Close() {
 	if s.transcodes != nil {
 		s.transcodes.Close()
 	}
 	if s.cfg.WebRTC != nil {
 		s.cfg.WebRTC.Close()
+	}
+	s.uploadMu.Lock()
+	dir := s.uploadDir
+	s.uploadDir = ""
+	s.uploadMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
 	}
 }
 
@@ -121,6 +131,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/host/tokenless", s.handleHostTokenless)
 	s.mux.HandleFunc("/api/requests", s.handleRequestVote)
 	s.mux.HandleFunc("/api/host/requests", s.handleHostRequests)
+	s.mux.HandleFunc("/api/host/media/add-url", s.handleHostAddURL)
+	s.mux.HandleFunc("/api/host/media/upload", s.handleHostUpload)
+	s.mux.HandleFunc("/api/host/media/add-path", s.handleHostAddPath)
+	s.mux.HandleFunc("/api/host/media/remove", s.handleHostRemoveTrack)
 	s.mux.HandleFunc("/api/cover/", s.handleCover)
 
 	s.mux.HandleFunc("/stream/live.mp3", s.handleLiveMP3)
@@ -554,6 +568,30 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 		quality = parsed
 	}
 
+	if track.IsRemote() {
+		resolvedURL := track.SourceURL
+		if track.IsYouTube {
+			var rerr error
+			resolvedURL, rerr = media.ResolveYouTubeStreamURL(track.SourceURL, quality == player.QualityAudio)
+			if rerr != nil {
+				http.Error(w, fmt.Sprintf("failed to resolve YouTube URL: %v", rerr), http.StatusBadGateway)
+				return
+			}
+		}
+		if s.hasFFmpeg {
+			startSec, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
+			if startSec < 0 || track.IsLive {
+				startSec = 0
+			}
+			effTrack := track
+			effTrack.Path = resolvedURL
+			s.streamTranscodedTrack(w, r, effTrack, startSec, quality)
+			return
+		}
+		s.proxyRemoteStream(w, r, resolvedURL, track.MimeType)
+		return
+	}
+
 	wantTranscode := (track.NeedsTranscode || s.cfg.ForceTranscode || r.URL.Query().Get("transcode") == "1" || quality != player.QualityOriginal) && s.hasFFmpeg
 	if wantTranscode {
 		startSec, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
@@ -680,10 +718,38 @@ func sendByteRange(w http.ResponseWriter, r *http.Request, f *os.File, start, en
 	_, _ = io.CopyN(w, f, length)
 }
 
+func (s *Server) proxyRemoteStream(w http.ResponseWriter, r *http.Request, targetURL, fallbackMime string) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	if err != nil {
+		http.Error(w, "invalid remote stream URL", http.StatusBadGateway)
+		return
+	}
+	req.Header.Set("User-Agent", "LANStream/1.6")
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		http.Error(w, "failed to fetch remote stream", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	ctype := resp.Header.Get("Content-Type")
+	if ctype == "" {
+		ctype = fallbackMime
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
+	_, _ = io.Copy(w, resp.Body)
+}
+
 // buildTranscodeArgs constructs fast, low-latency FFmpeg arguments for a target quality preset.
 func buildTranscodeArgs(track media.Track, startSec float64, quality player.Quality) ([]string, string) {
 	args := []string{"-hide_banner", "-loglevel", "error"}
-	if startSec > 0.5 {
+	if media.IsRemoteURL(track.Path) {
+		args = append(args, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")
+	}
+	if !track.IsLive && startSec > 0.5 {
 		args = append(args, "-ss", fmt.Sprintf("%.2f", startSec))
 	}
 	args = append(args, "-i", track.Path)
@@ -1230,6 +1296,180 @@ func (s *Server) handleHostRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.cfg.Engine.Snapshot())
+}
+
+func (s *Server) ensureUploadDir() (string, error) {
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	if s.uploadDir != "" {
+		return s.uploadDir, nil
+	}
+	dir, err := os.MkdirTemp("", "lanstream-uploads-*")
+	if err != nil {
+		return "", err
+	}
+	s.uploadDir = dir
+	return dir, nil
+}
+
+func (s *Server) handleHostAddURL(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.canControlPlayback(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Нет доступа к управлению эфиром"})
+		return
+	}
+	var payload struct {
+		URL     string `json:"url"`
+		Title   string `json:"title"`
+		PlayNow bool   `json:"playNow"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	tracks, err := media.LoadRemoteInput(payload.URL, payload.Title)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	snap, added := s.cfg.Engine.AppendTracks(tracks, payload.PlayNow)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"added": len(added),
+		"state": snap,
+	})
+}
+
+func (s *Server) handleHostUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.canControlPlayback(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Нет доступа к управлению эфиром"})
+		return
+	}
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "не удалось разобрать загруженные файлы"})
+		return
+	}
+	files := r.MultipartForm.File["files"]
+	if len(files) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "файлы не выбраны"})
+		return
+	}
+	dir, err := s.ensureUploadDir()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось создать папку загрузок"})
+		return
+	}
+
+	useProbe := media.HasFFprobe()
+	var tracks []media.Track
+	for _, fh := range files {
+		base := filepath.Base(fh.Filename)
+		ext := filepath.Ext(base)
+		if _, _, _, ok := media.ClassifyExtension(ext); !ok {
+			continue
+		}
+		src, err := fh.Open()
+		if err != nil {
+			continue
+		}
+		destPath := filepath.Join(dir, fmt.Sprintf("%d_%s", time.Now().UnixNano(), base))
+		dst, err := os.Create(destPath)
+		if err != nil {
+			_ = src.Close()
+			continue
+		}
+		_, copyErr := io.Copy(dst, src)
+		_ = src.Close()
+		_ = dst.Close()
+		if copyErr != nil {
+			_ = os.Remove(destPath)
+			continue
+		}
+		if tr, ok := media.ProbeTrack(0, destPath, useProbe); ok {
+			tr.FileName = base
+			if tr.Title == "" || strings.HasPrefix(tr.Title, filepath.Base(destPath[:len(destPath)-len(ext)])) {
+				tr.Title = strings.TrimSuffix(base, ext)
+			}
+			tracks = append(tracks, tr)
+		}
+	}
+	if len(tracks) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "не найдено поддерживаемых аудио/видео файлов"})
+		return
+	}
+	playNow := r.FormValue("playNow") == "1" || strings.EqualFold(r.FormValue("playNow"), "true")
+	snap, added := s.cfg.Engine.AppendTracks(tracks, playNow)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"added": len(added),
+		"state": snap,
+	})
+}
+
+func (s *Server) handleHostAddPath(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isHostAuthorized(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Доступно только хосту сервера"})
+		return
+	}
+	var payload struct {
+		Path    string `json:"path"`
+		PlayNow bool   `json:"playNow"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	target := strings.TrimSpace(payload.Path)
+	if target == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "укажите путь к файлу или папке"})
+		return
+	}
+	tracks, err := media.LoadInputs([]string{target}, media.ScanOptions{
+		Recursive:  true,
+		UseFFprobe: media.HasFFprobe(),
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(tracks) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "по указанному пути нет поддерживаемых медиафайлов"})
+		return
+	}
+	snap, added := s.cfg.Engine.AppendTracks(tracks, payload.PlayNow)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"added": len(added),
+		"state": snap,
+	})
+}
+
+func (s *Server) handleHostRemoveTrack(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.canControlPlayback(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Нет доступа к управлению эфиром"})
+		return
+	}
+	var payload struct {
+		TrackID int `json:"trackId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	snap := s.cfg.Engine.RemoveTrack(payload.TrackID)
+	writeJSON(w, http.StatusOK, snap)
 }
 
 // handleCover serves embedded cover art for a track, with an in-memory cache.

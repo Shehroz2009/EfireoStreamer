@@ -34,6 +34,7 @@ type playlistEntry struct {
 // LoadInputs resolves a mix of local files, folders, and playlists (.m3u, .m3u8, .pls, .json, .txt).
 func LoadInputs(inputs []string, opts ScanOptions) ([]Track, error) {
 	var rawEntries []playlistEntry
+	var remoteTracks []Track
 	seen := make(map[string]struct{})
 
 	addFile := func(p, customTitle string) {
@@ -53,6 +54,14 @@ func LoadInputs(inputs []string, opts ScanOptions) ([]Track, error) {
 	for _, input := range inputs {
 		input = strings.TrimSpace(input)
 		if input == "" {
+			continue
+		}
+		if IsRemoteURL(input) {
+			loaded, err := LoadRemoteInput(input, "")
+			if err != nil {
+				return nil, err
+			}
+			remoteTracks = append(remoteTracks, loaded...)
 			continue
 		}
 		info, err := os.Stat(input)
@@ -105,14 +114,21 @@ func LoadInputs(inputs []string, opts ScanOptions) ([]Track, error) {
 		}
 	}
 
-	tracks := make([]Track, 0, len(rawEntries))
-	for i, e := range rawEntries {
-		if t, ok := ProbeTrack(i, e.path, opts.UseFFprobe); ok {
+	tracks := make([]Track, 0, len(rawEntries)+len(remoteTracks))
+	nextID := 0
+	for _, e := range rawEntries {
+		if t, ok := ProbeTrack(nextID, e.path, opts.UseFFprobe); ok {
 			if e.title != "" {
 				t.Title = e.title
 			}
 			tracks = append(tracks, t)
+			nextID++
 		}
+	}
+	for _, rt := range remoteTracks {
+		rt.ID = nextID
+		tracks = append(tracks, rt)
+		nextID++
 	}
 	return tracks, nil
 }

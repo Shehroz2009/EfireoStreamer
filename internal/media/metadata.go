@@ -20,19 +20,27 @@ const (
 	KindVideo Kind = "video"
 )
 
-// Track represents a single playable local media item.
+// Track represents a single playable local or remote media item.
 type Track struct {
-	ID            int     `json:"id"`
-	Path          string  `json:"-"`
-	FileName      string  `json:"fileName"`
-	Title         string  `json:"title"`
-	Artist        string  `json:"artist,omitempty"`
-	Album         string  `json:"album,omitempty"`
-	Kind          Kind    `json:"kind"`
-	MimeType      string  `json:"mimeType"`
-	Duration      float64 `json:"duration"` // seconds, 0 if unknown
-	Size          int64   `json:"size"`
-	NeedsTranscode bool   `json:"needsTranscode"`
+	ID             int     `json:"id"`
+	Path           string  `json:"-"`
+	SourceURL      string  `json:"sourceUrl,omitempty"`
+	IsLive         bool    `json:"isLive,omitempty"`
+	IsYouTube      bool    `json:"isYouTube,omitempty"`
+	FileName       string  `json:"fileName"`
+	Title          string  `json:"title"`
+	Artist         string  `json:"artist,omitempty"`
+	Album          string  `json:"album,omitempty"`
+	Kind           Kind    `json:"kind"`
+	MimeType       string  `json:"mimeType"`
+	Duration       float64 `json:"duration"` // seconds, 0 if unknown
+	Size           int64   `json:"size"`
+	NeedsTranscode bool    `json:"needsTranscode"`
+}
+
+// IsRemote reports whether this track is fetched from an HTTP(S) or YouTube source.
+func (t Track) IsRemote() bool {
+	return t.SourceURL != ""
 }
 
 var audioExts = map[string]struct {

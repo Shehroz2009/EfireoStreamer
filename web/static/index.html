@@ -341,6 +341,31 @@
         </div>
       </section>
 
+      <section id="host-add-card" class="host-card" aria-label="Добавить в эфир" hidden>
+        <div class="host-card-top">
+          <div class="host-title-group">
+            <h2>Добавить в эфир</h2>
+            <span class="host-hint">Онлайн-радио, ТВ (.m3u8/.m3u/.pls), YouTube, ссылки и локальные файлы</span>
+          </div>
+        </div>
+        <form id="add-url-form" class="add-media-row">
+          <label class="sr-only" for="add-url-input">Ссылка на поток, радио, ТВ или YouTube</label>
+          <input type="url" id="add-url-input" class="text-input" placeholder="Ссылка: радио, ТВ (.m3u8/.m3u), YouTube, видео…" autocomplete="off">
+          <button type="submit" id="btn-add-url-queue" class="header-btn">В очередь</button>
+          <button type="button" id="btn-add-url-play" class="primary-btn">Играть</button>
+        </form>
+        <div class="add-media-row">
+          <label class="sr-only" for="upload-files-input">Загрузить локальные файлы</label>
+          <input type="file" id="upload-files-input" class="text-input file-input" multiple accept="audio/*,video/*">
+          <button type="button" id="btn-upload-files" class="header-btn">Загрузить файлы</button>
+        </div>
+        <form id="add-path-form" class="add-media-row" hidden>
+          <label class="sr-only" for="add-path-input">Локальный путь на сервере</label>
+          <input type="text" id="add-path-input" class="text-input" placeholder="Путь к файлу или папке на сервере…" autocomplete="off">
+          <button type="submit" id="btn-add-path" class="header-btn">Добавить путь</button>
+        </form>
+      </section>
+
       <section id="host-viewers-card" class="host-card" aria-label="Зрители и права управления" hidden>
         <div class="host-card-top">
           <div class="host-title-group">

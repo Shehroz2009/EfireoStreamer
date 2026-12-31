@@ -8,9 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -479,5 +482,126 @@ func TestCACertAndTLSCheckEndpoints(t *testing.T) {
 	}
 	if info["httpsPort"] != float64(8443) || info["caAvailable"] != true {
 		t.Fatalf("unexpected whoami TLS info: %+v", info)
+	}
+}
+
+func TestDynamicAddURLUploadAndRemove(t *testing.T) {
+	srv := newTestServer(t)
+
+	// Mock remote radio stream
+	radioSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("Icy-Name", "Mock Radio FM")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer radioSrv.Close()
+
+	// Add URL as host
+	body := `{"url":"` + radioSrv.URL + `/live","playNow":false}`
+	req := httptest.NewRequest(http.MethodPost, "/api/host/media/add-url", bytes.NewBufferString(body))
+	req.RemoteAddr = "127.0.0.1:50000"
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add-url failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var addResp struct {
+		Added int             `json:"added"`
+		State player.Snapshot `json:"state"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &addResp); err != nil {
+		t.Fatal(err)
+	}
+	if addResp.Added != 1 || len(addResp.State.Queue) != 3 {
+		t.Fatalf("expected 1 added and 3 in queue, got added=%d queue=%d", addResp.Added, len(addResp.State.Queue))
+	}
+	radioID := addResp.State.Queue[2].ID
+	if !addResp.State.Queue[2].IsRemote() {
+		t.Fatalf("expected added track to be remote: %+v", addResp.State.Queue[2])
+	}
+
+	// Upload a local MP3 file via multipart/form-data
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, err := mw.CreateFormFile("files", "uploaded_song.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("ID3\x03\x00\x00\x00\x00\x00\x00FAKEAUDIO"))
+	_ = mw.Close()
+
+	req = httptest.NewRequest(http.MethodPost, "/api/host/media/upload", &mp)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.RemoteAddr = "127.0.0.1:50000"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &addResp); err != nil {
+		t.Fatal(err)
+	}
+	if addResp.Added != 1 || len(addResp.State.Queue) != 4 {
+		t.Fatalf("expected 1 uploaded and 4 in queue, got added=%d queue=%d", addResp.Added, len(addResp.State.Queue))
+	}
+
+	// Remove the remote radio track
+	req = httptest.NewRequest(http.MethodPost, "/api/host/media/remove", bytes.NewBufferString(`{"trackId":`+string(rune('0'+radioID))+`}`))
+	req.RemoteAddr = "127.0.0.1:50000"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var afterSnap player.Snapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &afterSnap); err != nil {
+		t.Fatal(err)
+	}
+	if len(afterSnap.Queue) != 3 {
+		t.Fatalf("expected 3 tracks after remove, got %d", len(afterSnap.Queue))
+	}
+}
+
+func TestAddPathHostOnly(t *testing.T) {
+	eng := player.NewEngine(player.Config{
+		Mode:     player.ModeMedia,
+		Tracks:   []media.Track{{ID: 0, Title: "A", Kind: media.KindAudio, Duration: 60}},
+		AutoPlay: true,
+	})
+	defer eng.Close()
+	eng.SetViewerControl("granted-viewer", true)
+	srv := New(Config{
+		Engine:                eng,
+		StaticFS:              web.StaticFS(),
+		HostToken:             "12345678",
+		AllowLocalhostControl: true,
+		Port:                  8080,
+	})
+	defer srv.Close()
+
+	dir := t.TempDir()
+	mp3Path := filepath.Join(dir, "local.mp3")
+	if err := os.WriteFile(mp3Path, []byte("ID3\x03\x00\x00\x00\x00\x00\x00DATA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{"path": mp3Path})
+
+	// Granted viewer MUST be forbidden from arbitrary server path scanning.
+	req := httptest.NewRequest(http.MethodPost, "/api/host/media/add-path", bytes.NewReader(payload))
+	req.RemoteAddr = "198.51.100.50:1234"
+	req.Header.Set("X-Client-Id", "granted-viewer")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for granted viewer on add-path, got %d", rec.Code)
+	}
+
+	// Host (localhost) MUST succeed.
+	req = httptest.NewRequest(http.MethodPost, "/api/host/media/add-path", bytes.NewReader(payload))
+	req.RemoteAddr = "127.0.0.1:50000"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for host on add-path, got %d %s", rec.Code, rec.Body.String())
 	}
 }

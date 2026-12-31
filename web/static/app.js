@@ -70,6 +70,14 @@
     hostAuthError: $("host-auth-error"),
 
     hostControls: $("host-controls"),
+    hostAddCard: $("host-add-card"),
+    addUrlForm: $("add-url-form"),
+    addUrlInput: $("add-url-input"),
+    btnAddUrlPlay: $("btn-add-url-play"),
+    uploadFilesInput: $("upload-files-input"),
+    btnUploadFiles: $("btn-upload-files"),
+    addPathForm: $("add-path-form"),
+    addPathInput: $("add-path-input"),
     hostControlsHint: $("host-controls-hint"),
     hostToolbar: $("host-toolbar"),
     qualitySelect: $("quality-select"),
@@ -1188,7 +1196,7 @@
 
       const durSpan = document.createElement("span");
       durSpan.className = "queue-dur tabular";
-      durSpan.textContent = item.duration > 0 ? formatTime(item.duration) : "--:--";
+      durSpan.textContent = item.isLive ? "LIVE" : (item.duration > 0 ? formatTime(item.duration) : "--:--");
 
       mainNode.append(idxSpan, textWrap, durSpan);
       if (canClick) {
@@ -1224,12 +1232,125 @@
       downBtn.addEventListener("click", () => castTrackVote(item.id, -1));
 
       voteWrap.append(upBtn, scoreSpan, downBtn);
+      if (canClick) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "queue-vote-btn queue-del-btn";
+        delBtn.title = "Удалить из очереди";
+        delBtn.setAttribute("aria-label", `Удалить трек ${item.title}`);
+        delBtn.textContent = "✕";
+        delBtn.addEventListener("click", () => removeQueueTrack(item.id));
+        voteWrap.append(delBtn);
+      }
       row.append(mainNode, voteWrap);
       frag.append(row);
     });
 
     el.queueList.innerHTML = "";
     el.queueList.append(frag);
+  }
+
+  async function removeQueueTrack(trackId) {
+    try {
+      const res = await fetch("/api/host/media/remove", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ trackId }),
+      });
+      if (!res.ok) {
+        showToast("Не удалось удалить трек");
+        return;
+      }
+      const snap = await res.json();
+      applySnapshot(snap);
+      showToast("Удалено из очереди");
+    } catch (_e) {
+      showToast("Ошибка связи с сервером");
+    }
+  }
+
+  async function addRemoteMediaURL(playNow) {
+    if (!el.addUrlInput) return;
+    const rawUrl = el.addUrlInput.value.trim();
+    if (!rawUrl) {
+      showToast("Вставьте ссылку на поток, радио, ТВ или YouTube");
+      return;
+    }
+    showToast("Загружаю ссылку…");
+    try {
+      const res = await fetch("/api/host/media/add-url", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ url: rawUrl, playNow: Boolean(playNow) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast((data && data.error) ? data.error : "Не удалось добавить ссылку");
+        return;
+      }
+      el.addUrlInput.value = "";
+      if (data.state) applySnapshot(data.state);
+      showToast(`Добавлено в эфир: ${data.added || 1}`);
+    } catch (_e) {
+      showToast("Ошибка связи с сервером");
+    }
+  }
+
+  async function uploadLocalMediaFiles() {
+    if (!el.uploadFilesInput || !el.uploadFilesInput.files || el.uploadFilesInput.files.length === 0) {
+      showToast("Выберите аудио или видео файлы");
+      return;
+    }
+    const fd = new FormData();
+    for (let i = 0; i < el.uploadFilesInput.files.length; i++) {
+      fd.append("files", el.uploadFilesInput.files[i]);
+    }
+    const headers = { "X-Client-Id": clientId };
+    if (queryToken) headers["X-Control-Token"] = queryToken;
+    showToast("Загружаю файлы на сервер…");
+    try {
+      const res = await fetch("/api/host/media/upload", {
+        method: "POST",
+        headers,
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast((data && data.error) ? data.error : "Ошибка загрузки файлов");
+        return;
+      }
+      el.uploadFilesInput.value = "";
+      if (data.state) applySnapshot(data.state);
+      showToast(`Загружено файлов: ${data.added || 1}`);
+    } catch (_e) {
+      showToast("Ошибка связи с сервером");
+    }
+  }
+
+  async function addServerLocalPath() {
+    if (!el.addPathInput) return;
+    const p = el.addPathInput.value.trim();
+    if (!p) {
+      showToast("Укажите путь к файлу или папке на сервере");
+      return;
+    }
+    try {
+      const res = await fetch("/api/host/media/add-path", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ path: p, playNow: false }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast((data && data.error) ? data.error : "Не удалось добавить путь");
+        return;
+      }
+      el.addPathInput.value = "";
+      if (data.state) applySnapshot(data.state);
+      showToast(`Добавлено с сервера: ${data.added || 1}`);
+    } catch (_e) {
+      showToast("Ошибка связи с сервером");
+    }
   }
 
   function votesByTrackMap() {
@@ -1298,11 +1419,15 @@
     const uptimeSec = Math.max(0, (Date.now() + serverOffsetMs - state.startedAtMs) / 1000);
     el.streamUptime.textContent = `В эфире ${formatTime(uptimeSec)}`;
 
-    if (state.mode === "system-audio") {
+    if (state.mode === "system-audio" || (state.currentTrack && state.currentTrack.isLive)) {
       el.timeDisplay.textContent = state.playing ? "LIVE" : "ПАУЗА";
       el.livePill.dataset.state = state.playing ? "live" : "paused";
       el.livePillText.textContent = state.playing ? "В ЭФИРЕ" : "ПАУЗА";
+      if (el.scrubRow) el.scrubRow.hidden = true;
       return;
+    }
+    if (el.scrubRow && state.mode === "media") {
+      el.scrubRow.hidden = false;
     }
 
     const pos = expectedPosition();
@@ -2222,6 +2347,12 @@
       document.title = "LANStream — Прямой эфир";
     }
     el.playerTransport.hidden = !hasActiveControls();
+    if (el.hostAddCard) {
+      el.hostAddCard.hidden = !hasActiveControls();
+    }
+    if (el.addPathForm) {
+      el.addPathForm.hidden = !isHost;
+    }
     renderRequests();
     bindMediaSessionHandlers();
   }
@@ -2307,6 +2438,24 @@
 
     if (el.btnRequestsClear) {
       el.btnRequestsClear.addEventListener("click", () => hostRequestAction("clear", 0));
+    }
+    if (el.addUrlForm) {
+      el.addUrlForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        addRemoteMediaURL(false);
+      });
+    }
+    if (el.btnAddUrlPlay) {
+      el.btnAddUrlPlay.addEventListener("click", () => addRemoteMediaURL(true));
+    }
+    if (el.btnUploadFiles) {
+      el.btnUploadFiles.addEventListener("click", () => uploadLocalMediaFiles());
+    }
+    if (el.addPathForm) {
+      el.addPathForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        addServerLocalPath();
+      });
     }
     if (el.btnTryHTTPS) {
       el.btnTryHTTPS.addEventListener("click", async () => {

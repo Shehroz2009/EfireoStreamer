@@ -28,7 +28,7 @@ import (
 	"lanstream/web"
 )
 
-var version = "1.5.1"
+var version = "1.6.0"
 
 func main() {
 	var (
@@ -146,9 +146,7 @@ func main() {
 
 	inputs := flag.Args()
 	if !systemAudio && len(inputs) == 0 {
-		fmt.Fprintln(os.Stderr, "Ошибка: укажите --system-audio или передайте файл, папку или плейлист.")
-		fmt.Fprintln(os.Stderr, "Подсказка: lanstream --help")
-		os.Exit(1)
+		fmt.Println("Подсказка: медиа не указаны при запуске — добавьте файлы, ссылки или YouTube через /control.")
 	}
 
 	backendMode := sysaudio.BackendMode(strings.ToLower(strings.TrimSpace(audioBackend)))
@@ -242,17 +240,17 @@ func main() {
 			fmt.Println("Подсказка:", hint)
 		}
 	} else {
-		tracks, err := media.LoadInputs(inputs, media.ScanOptions{
-			Recursive:  recursive,
-			UseFFprobe: media.HasFFprobe(),
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Ошибка загрузки медиа: %v\n", err)
-			os.Exit(1)
-		}
-		if len(tracks) == 0 {
-			fmt.Fprintln(os.Stderr, "Ошибка: не найдено ни одного поддерживаемого аудио/видео файла.")
-			os.Exit(1)
+		var tracks []media.Track
+		if len(inputs) > 0 {
+			var err error
+			tracks, err = media.LoadInputs(inputs, media.ScanOptions{
+				Recursive:  recursive,
+				UseFFprobe: media.HasFFprobe(),
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Ошибка загрузки медиа: %v\n", err)
+				os.Exit(1)
+			}
 		}
 
 		activeMediaHLS := enableHLS && sysaudio.HasFFmpeg()
