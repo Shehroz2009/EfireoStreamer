@@ -174,6 +174,10 @@ func (c *wsConn) WriteText(data []byte) error {
 	return c.writeFrame(wsOpText, data)
 }
 
+func (c *wsConn) WriteBinary(data []byte) error {
+	return c.writeFrame(wsOpBinary, data)
+}
+
 func (c *wsConn) WriteJSON(msgType string, data any) error {
 	env := map[string]any{
 		"type": msgType,

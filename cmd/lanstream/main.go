@@ -30,7 +30,7 @@ import (
 	"lanstream/web"
 )
 
-var version = "1.7.5"
+var version = "1.8.0"
 
 type tlsNoiseFilterWriter struct {
 	w io.Writer

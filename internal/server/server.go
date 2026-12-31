@@ -50,15 +50,18 @@ type Config struct {
 
 // Server exposes the viewer UI, host studio, SSE state stream, and media endpoints.
 type Server struct {
-	cfg        Config
-	mux        *http.ServeMux
-	hasFFmpeg  bool
-	fileServer http.Handler
-	transcodes *transcodeHub
-	pinGuard   *pinGuard
-	coverCache *coverCacheStore
-	uploadMu   sync.Mutex
-	uploadDir  string
+	cfg           Config
+	mux           *http.ServeMux
+	hasFFmpeg     bool
+	videoEncoder  string
+	fileServer    http.Handler
+	transcodes    *transcodeHub
+	pcmHub        *pcmSyncHub
+	pinGuard      *pinGuard
+	coverCache    *coverCacheStore
+	subtitleCache *subtitleCacheStore
+	uploadMu      sync.Mutex
+	uploadDir     string
 }
 
 // New creates a configured HTTP streaming server.
@@ -66,22 +69,33 @@ func New(cfg Config) *Server {
 	if cfg.ChunkSeconds <= 0 {
 		cfg.ChunkSeconds = defaultChunkSeconds
 	}
-	s := &Server{
-		cfg:        cfg,
-		mux:        http.NewServeMux(),
-		hasFFmpeg:  sysaudio.HasFFmpeg(),
-		fileServer: http.FileServer(http.FS(cfg.StaticFS)),
-		transcodes: newTranscodeHub(),
-		// Brute-force protection: one wrong PIN entry blocks that IP for 5 seconds.
-		pinGuard:   newPinGuard(1, 5*time.Second),
-		coverCache: newCoverCacheStore(32),
+	hasFFmpeg := sysaudio.HasFFmpeg()
+	videoEncoder := "libx264"
+	if hasFFmpeg {
+		videoEncoder = detectVideoEncoder()
 	}
+	s := &Server{
+		cfg:          cfg,
+		mux:          http.NewServeMux(),
+		hasFFmpeg:    hasFFmpeg,
+		videoEncoder: videoEncoder,
+		fileServer:   http.FileServer(http.FS(cfg.StaticFS)),
+		transcodes:   newTranscodeHub(),
+		// Brute-force protection: one wrong PIN entry blocks that IP for 5 seconds.
+		pinGuard:      newPinGuard(1, 5*time.Second),
+		coverCache:    newCoverCacheStore(32),
+		subtitleCache: newSubtitleCacheStore(maxSubtitleCacheEntries),
+	}
+	s.pcmHub = newPCMSyncHub(s)
 	s.registerRoutes()
 	return s
 }
 
 // Close stops background shared transcoding processes, WebRTC hub, and removes temp uploads.
 func (s *Server) Close() {
+	if s.pcmHub != nil {
+		s.pcmHub.Close()
+	}
 	if s.transcodes != nil {
 		s.transcodes.Close()
 	}
@@ -117,11 +131,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/manifest.webmanifest", s.handleManifest)
 	s.mux.HandleFunc("/ca.crt", s.handleCACert)
 	s.mux.HandleFunc("/ws", s.handleWebSocket)
+	s.mux.HandleFunc("/ws/pcm", s.handlePCMSyncWS)
 
 	s.mux.HandleFunc("/api/whoami", s.handleWhoAmI)
 	s.mux.HandleFunc("/api/tls-check", s.handleTLSCheck)
 	s.mux.HandleFunc("/api/time", s.handleTime)
 	s.mux.HandleFunc("/api/qr", s.handleQR)
+	s.mux.HandleFunc("/api/playlist.m3u", s.handleExportPlaylist)
+	s.mux.HandleFunc("/api/subtitles/", s.handleSubtitles)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
 	s.mux.HandleFunc("/api/webrtc/offer", s.handleWebRTCOffer)
@@ -451,6 +468,7 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		"tokenlessGranted": tokenlessGranted,
 		"canOpenControl":   canOpenControl,
 		"hasFFmpeg":        s.hasFFmpeg,
+		"videoEncoder":     s.videoEncoder,
 		"webrtcEnabled":    s.cfg.WebRTC != nil && s.hasFFmpeg,
 		"mediaHlsEnabled":  snap.MediaHLSEnabled,
 		"httpPort":         s.cfg.Port,
@@ -653,7 +671,12 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 			}
 			effTrack := track
 			effTrack.Path = resolvedURL
-			if err := s.transcodes.Serve(w, r, effTrack, startSec, quality); err != nil {
+			if err := s.transcodes.ServeWithEncoder(w, r, effTrack, startSec, quality, s.videoEncoder); err != nil {
+				if s.videoEncoder != "libx264" {
+					if err2 := s.transcodes.ServeWithEncoder(w, r, effTrack, startSec, quality, "libx264"); err2 == nil {
+						return
+					}
+				}
 				s.proxyRemoteStream(w, r, resolvedURL, track.MimeType)
 			}
 			return
@@ -814,8 +837,14 @@ func (s *Server) proxyRemoteStream(w http.ResponseWriter, r *http.Request, targe
 	_, _ = io.Copy(w, resp.Body)
 }
 
-// buildTranscodeArgs constructs fast, low-latency FFmpeg arguments for a target quality preset.
+// buildTranscodeArgs constructs fast, high-efficiency libx264 FFmpeg arguments for a target quality preset.
 func buildTranscodeArgs(track media.Track, startSec float64, quality player.Quality) ([]string, string) {
+	return buildTranscodeArgsForEncoder(track, startSec, quality, "libx264")
+}
+
+// buildTranscodeArgsForEncoder builds FFmpeg arguments using the requested video encoder
+// (hardware NVENC/QSV/AMF/VideoToolbox or software libx264).
+func buildTranscodeArgsForEncoder(track media.Track, startSec float64, quality player.Quality, videoEncoder string) ([]string, string) {
 	args := []string{"-hide_banner", "-loglevel", "error"}
 	isRemote := media.IsRemoteURL(track.Path)
 	if isRemote {
@@ -860,44 +889,71 @@ func buildTranscodeArgs(track media.Track, startSec float64, quality player.Qual
 		return args, "audio/mpeg"
 	}
 
-	// Video transcode presets: high-efficiency libx264 with CRF-capped VBR
-	// (avoids macroblocking from ultrafast/zerolatency/CBR while staying real-time).
-	args = append(args,
-		"-c:v", "libx264",
-		"-preset", "veryfast",
-		"-profile:v", "high",
-		"-level", "4.0",
-		"-pix_fmt", "yuv420p",
-		"-g", "60",
-		"-keyint_min", "30",
-	)
-
-	audioBitrate := "128k"
+	crfVal := "20"
+	vtQ := "75"
+	maxrate := ""
+	bufsize := ""
+	scaleFilter := ""
+	fps := ""
+	audioBitrate := "192k"
 	switch quality {
 	case player.Quality720p:
-		args = append(args,
-			"-vf", "scale=-2:'min(720,ih)':flags=lanczos",
-			"-r", "30",
-			"-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
-		)
+		scaleFilter = "scale=-2:'min(720,ih)':flags=lanczos"
+		fps = "30"
+		crfVal = "22"
+		vtQ = "65"
+		maxrate = "2800k"
+		bufsize = "5600k"
 		audioBitrate = "128k"
 	case player.Quality480p:
-		args = append(args,
-			"-vf", "scale=-2:'min(480,ih)':flags=lanczos",
-			"-r", "30",
-			"-crf", "23", "-maxrate", "1400k", "-bufsize", "2800k",
-		)
+		scaleFilter = "scale=-2:'min(480,ih)':flags=lanczos"
+		fps = "30"
+		crfVal = "23"
+		vtQ = "60"
+		maxrate = "1400k"
+		bufsize = "2800k"
 		audioBitrate = "96k"
 	case player.Quality360p:
-		args = append(args,
-			"-vf", "scale=-2:'min(360,ih)':flags=lanczos",
-			"-r", "25",
-			"-crf", "24", "-maxrate", "750k", "-bufsize", "1500k",
-		)
+		scaleFilter = "scale=-2:'min(360,ih)':flags=lanczos"
+		fps = "25"
+		crfVal = "24"
+		vtQ = "55"
+		maxrate = "750k"
+		bufsize = "1500k"
 		audioBitrate = "64k"
-	default: // original (container/codec remux transcode for MKV/AVI/etc.)
-		args = append(args, "-crf", "20")
-		audioBitrate = "192k"
+	}
+
+	switch videoEncoder {
+	case "h264_nvenc":
+		args = append(args, "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", crfVal, "-b:v", "0", "-pix_fmt", "yuv420p", "-g", "60")
+	case "h264_qsv":
+		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", crfVal, "-pix_fmt", "nv12", "-g", "60")
+	case "h264_amf":
+		args = append(args, "-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", crfVal, "-qp_p", crfVal, "-pix_fmt", "yuv420p", "-g", "60")
+	case "h264_videotoolbox":
+		args = append(args, "-c:v", "h264_videotoolbox", "-q:v", vtQ, "-pix_fmt", "yuv420p", "-g", "60")
+	default:
+		// Software libx264: high-efficiency CRF-capped VBR (avoids macroblocking while staying real-time).
+		args = append(args,
+			"-c:v", "libx264",
+			"-preset", "veryfast",
+			"-profile:v", "high",
+			"-level", "4.0",
+			"-pix_fmt", "yuv420p",
+			"-g", "60",
+			"-keyint_min", "30",
+			"-crf", crfVal,
+		)
+	}
+
+	if scaleFilter != "" {
+		args = append(args, "-vf", scaleFilter)
+	}
+	if fps != "" {
+		args = append(args, "-r", fps)
+	}
+	if maxrate != "" && bufsize != "" {
+		args = append(args, "-maxrate", maxrate, "-bufsize", bufsize)
 	}
 
 	args = append(args,
@@ -909,9 +965,54 @@ func buildTranscodeArgs(track media.Track, startSec float64, quality player.Qual
 }
 
 func (s *Server) streamTranscodedTrack(w http.ResponseWriter, r *http.Request, track media.Track, startSec float64, quality player.Quality) {
-	if err := s.transcodes.Serve(w, r, track, startSec, quality); err != nil {
+	if err := s.transcodes.ServeWithEncoder(w, r, track, startSec, quality, s.videoEncoder); err != nil {
+		if s.videoEncoder != "libx264" {
+			if err2 := s.transcodes.ServeWithEncoder(w, r, track, startSec, quality, "libx264"); err2 == nil {
+				return
+			}
+		}
 		http.Error(w, "failed to launch shared ffmpeg transcode", http.StatusInternalServerError)
 	}
+}
+
+// handleExportPlaylist exports the active queue as a UTF-8 .m3u playlist.
+func (s *Server) handleExportPlaylist(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	snap := s.cfg.Engine.Snapshot()
+	var sb strings.Builder
+	sb.WriteString("#EXTM3U\n")
+	for _, t := range snap.Queue {
+		target := t.Path
+		if t.IsRemote() {
+			target = t.SourceURL
+		}
+		if strings.TrimSpace(target) == "" {
+			continue
+		}
+		dur := int(math.Round(t.Duration))
+		if dur <= 0 {
+			dur = -1
+		}
+		label := strings.TrimSpace(t.Title)
+		if label == "" {
+			label = strings.TrimSpace(t.FileName)
+		}
+		if artist := strings.TrimSpace(t.Artist); artist != "" && label != "" && !strings.Contains(strings.ToLower(label), strings.ToLower(artist)) {
+			label = artist + " - " + label
+		}
+		fmt.Fprintf(&sb, "#EXTINF:%d,%s\n%s\n", dur, label, target)
+	}
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="lanstream-playlist.m3u"`)
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write([]byte(sb.String()))
 }
 
 func (s *Server) handleLiveAudioAlias(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,7 @@
 
     stage: $("stage"),
     video: $("video-player"),
+    videoSubtitles: $("video-subtitles"),
     audio: $("audio-player"),
     audioStage: $("audio-stage"),
     visualizer: $("visualizer"),
@@ -50,6 +51,12 @@
     stageMenuQualityRow: $("stage-menu-quality-row"),
     btnWebRTC: $("btn-webrtc"),
     webrtcStateVal: $("webrtc-state-val"),
+    btnPCMSync: $("btn-pcm-sync"),
+    pcmSyncStateVal: $("pcm-sync-state-val"),
+    btnSubtitles: $("btn-subtitles"),
+    subtitlesStateVal: $("subtitles-state-val"),
+    btnWakeLock: $("btn-wakelock"),
+    wakeLockStateVal: $("wakelock-state-val"),
     localQuality: $("local-quality"),
     discCover: $("disc-cover"),
     eqCard: $("eq-card"),
@@ -141,6 +148,7 @@
     queueHeading: $("queue-heading"),
     queueSummary: $("queue-summary"),
     queueBadges: $("queue-badges"),
+    btnExportPlaylist: $("btn-export-playlist"),
     queueSearchWrap: $("queue-search-wrap"),
     queueSearch: $("queue-search"),
     mediaHlsBar: $("media-hls-bar"),
@@ -247,6 +255,25 @@
   let rtcStream = null;
   try {
     useWebRTC = localStorage.getItem("lanstream_webrtc") === "1";
+  } catch (_e) {}
+  let wantWakeLock = false;
+  let wakeLockSentinel = null;
+  let wantSubtitles = true;
+  let subtitleTrackID = null;
+  let subtitleAvailable = false;
+  let wantPCMSync = true;
+  let pcmWS = null;
+  let pcmGainNode = null;
+  let pcmActive = false;
+  let pcmSampleRate = 48000;
+  let pcmChannels = 2;
+  let pcmNextPlayTime = 0;
+  try {
+    wantWakeLock = localStorage.getItem("lanstream_wakelock") === "1";
+    const subPref = localStorage.getItem("lanstream_subtitles");
+    if (subPref === "0") wantSubtitles = false;
+    const pcmPref = localStorage.getItem("lanstream_pcm_sync");
+    if (pcmPref === "0") wantPCMSync = false;
   } catch (_e) {}
   let mediaHlsEnabled = false;
   let httpPort = 0;
@@ -810,6 +837,13 @@
     el.video.volume = effectiveVol;
     el.audio.muted = effectiveMuted;
     el.video.muted = effectiveMuted;
+    if (pcmGainNode && audioCtx) {
+      try {
+        pcmGainNode.gain.setTargetAtTime(effectiveMuted ? 0 : effectiveVol, audioCtx.currentTime, 0.015);
+      } catch (_e) {
+        pcmGainNode.gain.value = effectiveMuted ? 0 : effectiveVol;
+      }
+    }
     el.iconVolOn.hidden = localMuted || localVol === 0;
     el.iconVolOff.hidden = !(localMuted || localVol === 0);
     el.localVolume.setAttribute("aria-valuetext", localMuted ? "Без звука" : `${el.localVolume.value}%`);
@@ -1097,16 +1131,273 @@
     }
   }
 
+  function updateWakeLockUI() {
+    if (!el.btnWakeLock) return;
+    const supported = Boolean(navigator.wakeLock && typeof navigator.wakeLock.request === "function");
+    el.btnWakeLock.hidden = !supported;
+    const active = Boolean(wantWakeLock);
+    el.btnWakeLock.setAttribute("aria-pressed", active ? "true" : "false");
+    el.btnWakeLock.setAttribute("aria-checked", active ? "true" : "false");
+    if (el.wakeLockStateVal) {
+      el.wakeLockStateVal.textContent = active ? "Вкл" : "Выкл";
+    }
+  }
+
+  async function requestWakeLock() {
+    if (!wantWakeLock || !navigator.wakeLock || typeof navigator.wakeLock.request !== "function") return;
+    if (document.hidden || wakeLockSentinel) return;
+    try {
+      const sentinel = await navigator.wakeLock.request("screen");
+      wakeLockSentinel = sentinel;
+      sentinel.addEventListener("release", () => {
+        if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+      });
+    } catch (_e) {}
+  }
+
+  function releaseWakeLock() {
+    if (wakeLockSentinel) {
+      try { wakeLockSentinel.release(); } catch (_e) {}
+      wakeLockSentinel = null;
+    }
+  }
+
+  function updateSubtitlesUI() {
+    if (el.btnSubtitles) {
+      el.btnSubtitles.hidden = !subtitleAvailable;
+      el.btnSubtitles.setAttribute("aria-pressed", wantSubtitles ? "true" : "false");
+      el.btnSubtitles.setAttribute("aria-checked", wantSubtitles ? "true" : "false");
+    }
+    if (el.subtitlesStateVal) {
+      el.subtitlesStateVal.textContent = wantSubtitles ? "Вкл" : "Выкл";
+    }
+    if (el.video && el.video.textTracks && el.video.textTracks.length > 0) {
+      el.video.textTracks[0].mode = (subtitleAvailable && wantSubtitles) ? "showing" : "hidden";
+    }
+  }
+
+  function loadSubtitlesForTrack(track) {
+    if (!track || track.kind !== "video" || track.isRemote || !el.videoSubtitles) {
+      subtitleTrackID = null;
+      subtitleAvailable = false;
+      if (el.videoSubtitles) el.videoSubtitles.removeAttribute("src");
+      updateSubtitlesUI();
+      return;
+    }
+    if (subtitleTrackID === track.id) {
+      updateSubtitlesUI();
+      return;
+    }
+    subtitleTrackID = track.id;
+    subtitleAvailable = false;
+    el.videoSubtitles.removeAttribute("src");
+    updateSubtitlesUI();
+
+    const targetID = track.id;
+    fetch(`/api/subtitles/${targetID}`, { method: "HEAD", cache: "no-store" })
+      .then((res) => {
+        if (subtitleTrackID !== targetID) return;
+        if (res.ok) {
+          el.videoSubtitles.src = `/api/subtitles/${targetID}`;
+          subtitleAvailable = true;
+        } else {
+          subtitleAvailable = false;
+        }
+        updateSubtitlesUI();
+      })
+      .catch(() => {});
+  }
+
+  function canUsePCMSyncNow() {
+    if (!state) return false;
+    if (state.mode === "system-audio") return true;
+    if (state.mode === "media" && state.currentTrack && state.currentTrack.isLive && state.currentTrack.kind === "audio" && hasFFmpeg) {
+      return true;
+    }
+    return false;
+  }
+
+  function updatePCMSyncUI() {
+    if (!el.btnPCMSync) return;
+    const avail = canUsePCMSyncNow() && !useWebRTC;
+    el.btnPCMSync.hidden = !avail;
+    el.btnPCMSync.setAttribute("aria-pressed", wantPCMSync ? "true" : "false");
+    el.btnPCMSync.setAttribute("aria-checked", wantPCMSync ? "true" : "false");
+    if (el.pcmSyncStateVal) {
+      el.pcmSyncStateVal.textContent = wantPCMSync ? "Вкл" : "Выкл";
+    }
+  }
+
+  function ensurePCMAudioGraph() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    if (!audioCtx) {
+      audioCtx = new AC();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.82;
+      analyserData = new Uint8Array(analyser.frequencyBinCount);
+    }
+    if (!pcmGainNode) {
+      pcmGainNode = audioCtx.createGain();
+      ensureEqChain();
+      if (eqNodes.length) {
+        pcmGainNode.connect(eqNodes[0]);
+        eqNodes[eqNodes.length - 1].connect(analyser);
+      } else {
+        pcmGainNode.connect(analyser);
+      }
+      analyser.connect(audioCtx.destination);
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    applyLocalVolume();
+    return true;
+  }
+
+  function stopPCMSync(fallbackToAudio) {
+    const wasActive = pcmActive || pcmWS !== null;
+    pcmActive = false;
+    pcmNextPlayTime = 0;
+    if (pcmWS) {
+      try {
+        pcmWS.onclose = null;
+        pcmWS.onerror = null;
+        pcmWS.onmessage = null;
+        pcmWS.close();
+      } catch (_e) {}
+      pcmWS = null;
+    }
+    if (fallbackToAudio && wasActive && state && state.playing) {
+      if (state.mode === "system-audio") {
+        setupSystemAudioStream();
+      } else {
+        syncMediaPlayback(true);
+      }
+    }
+  }
+
+  function handlePCMFrame(buf) {
+    if (!pcmActive || !audioCtx || !pcmGainNode || buf.byteLength <= 12) return;
+    const view = new DataView(buf);
+    const playAtLow = view.getUint32(0, true);
+    const playAtHigh = view.getUint32(4, true);
+    const playAtServerMs = playAtHigh * 4294967296 + playAtLow;
+    const frameSR = view.getUint32(8, true) || pcmSampleRate || 48000;
+    const channels = pcmChannels || 2;
+    const sampleBytes = buf.byteLength - 12;
+    const totalSamples = Math.floor(sampleBytes / 2);
+    const frameCount = Math.floor(totalSamples / channels);
+    if (frameCount <= 0) return;
+
+    const audioBuf = audioCtx.createBuffer(channels, frameCount, frameSR);
+    const int16 = new Int16Array(buf, 12, frameCount * channels);
+    for (let ch = 0; ch < channels; ch++) {
+      const out = audioBuf.getChannelData(ch);
+      for (let i = 0; i < frameCount; i++) {
+        out[i] = int16[i * channels + ch] / 32768.0;
+      }
+    }
+
+    const outLatSec = (typeof audioCtx.outputLatency === "number" && audioCtx.outputLatency > 0 && audioCtx.outputLatency < 0.5)
+      ? audioCtx.outputLatency
+      : 0;
+    const targetLeadSec = (playAtServerMs - nowServerMs()) / 1000 - outLatSec - (localSyncOffsetMs / 1000);
+    let targetWhen = audioCtx.currentTime + targetLeadSec;
+    if (targetWhen < audioCtx.currentTime + 0.015) {
+      return;
+    }
+
+    if (pcmNextPlayTime > 0 && Math.abs(pcmNextPlayTime - targetWhen) < 0.06) {
+      targetWhen = pcmNextPlayTime;
+    }
+    const errMs = Math.round((targetWhen - (audioCtx.currentTime + targetLeadSec)) * 1000);
+    lastSyncErrMs = errMs;
+    updateSyncReadout();
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(pcmGainNode);
+    src.start(targetWhen);
+    pcmNextPlayTime = targetWhen + audioBuf.duration;
+  }
+
+  function startPCMSync() {
+    if (pcmWS || !canUsePCMSyncNow() || !wantPCMSync || !userUnlocked || useWebRTC || !state || !state.playing) {
+      return false;
+    }
+    if (!ensurePCMAudioGraph()) return false;
+
+    resetMediaElement(el.audio);
+    resetMediaElement(el.video);
+    el.video.hidden = true;
+    el.audioStage.hidden = false;
+    el.stage.dataset.kind = "audio";
+    el.joinOverlay.hidden = true;
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    let ws;
+    try {
+      ws = new WebSocket(`${proto}//${window.location.host}/ws/pcm`);
+    } catch (_e) {
+      return false;
+    }
+    ws.binaryType = "arraybuffer";
+    pcmWS = ws;
+    pcmActive = true;
+    pcmNextPlayTime = 0;
+
+    ws.onmessage = (ev) => {
+      if (pcmWS !== ws) return;
+      if (typeof ev.data === "string") {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg && msg.type === "config") {
+            if (msg.sampleRate) pcmSampleRate = Number(msg.sampleRate) || 48000;
+            if (msg.channels) pcmChannels = Number(msg.channels) || 2;
+          }
+        } catch (_e) {}
+        return;
+      }
+      if (ev.data instanceof ArrayBuffer) {
+        handlePCMFrame(ev.data);
+      }
+    };
+    ws.onerror = () => {
+      if (pcmWS === ws) {
+        stopPCMSync(true);
+      }
+    };
+    ws.onclose = () => {
+      if (pcmWS === ws) {
+        stopPCMSync(true);
+      }
+    };
+    return true;
+  }
+
   function syncMediaPlayback(forceResync = false) {
     if (!state) return;
 
+    updatePCMSyncUI();
+
     if (useWebRTC && webrtcEnabled && typeof RTCPeerConnection !== "undefined") {
+      stopPCMSync(false);
       if (!rtcPC) {
         startWebRTC();
       } else {
         applyWebRTCMediaTarget();
       }
       return;
+    }
+
+    if (wantPCMSync && canUsePCMSyncNow() && userUnlocked && state.playing) {
+      if (pcmWS || startPCMSync()) {
+        return;
+      }
+    } else if (pcmWS) {
+      stopPCMSync(false);
     }
 
     if (state.mode === "system-audio") {
@@ -1118,9 +1409,12 @@
     if (!track) {
       resetMediaElement(el.audio);
       resetMediaElement(el.video);
+      loadSubtitlesForTrack(null);
       currentTrackID = null;
       return;
     }
+
+    loadSubtitlesForTrack(track);
 
     const effQuality = effectiveQuality();
     const isVideo = track.kind === "video" && effQuality !== "audio";
@@ -1352,6 +1646,12 @@
     if (el.eqCard) {
       el.eqCard.hidden = state.mode === "system-audio";
     }
+    if (el.btnExportPlaylist) {
+      el.btnExportPlaylist.hidden = !(state.mode === "media" && Array.isArray(state.queue) && state.queue.length > 0);
+    }
+    updatePCMSyncUI();
+    updateSubtitlesUI();
+    updateWakeLockUI();
 
     const effQ = effectiveQuality();
     const qualityNames = { "720p": "720p", "480p": "480p", "360p": "360p", audio: "ТОЛЬКО ЗВУК" };
@@ -2618,6 +2918,48 @@
       });
     }
 
+    if (el.btnPCMSync) {
+      el.btnPCMSync.addEventListener("click", () => {
+        wantPCMSync = !wantPCMSync;
+        try { localStorage.setItem("lanstream_pcm_sync", wantPCMSync ? "1" : "0"); } catch (_e) {}
+        updatePCMSyncUI();
+        if (wantPCMSync) {
+          syncMediaPlayback(true);
+          showToast("Синхро-эфир (PCM) включён");
+        } else {
+          stopPCMSync(true);
+          showToast("Синхро-эфир (PCM) выключен");
+        }
+        setStageMenuOpen(false);
+      });
+    }
+
+    if (el.btnSubtitles) {
+      el.btnSubtitles.addEventListener("click", () => {
+        wantSubtitles = !wantSubtitles;
+        try { localStorage.setItem("lanstream_subtitles", wantSubtitles ? "1" : "0"); } catch (_e) {}
+        updateSubtitlesUI();
+        showToast(wantSubtitles ? "Субтитры включены" : "Субтитры выключены");
+        setStageMenuOpen(false);
+      });
+    }
+
+    if (el.btnWakeLock) {
+      el.btnWakeLock.addEventListener("click", async () => {
+        wantWakeLock = !wantWakeLock;
+        try { localStorage.setItem("lanstream_wakelock", wantWakeLock ? "1" : "0"); } catch (_e) {}
+        if (wantWakeLock) {
+          await requestWakeLock();
+          showToast("Экран не будет гаснуть");
+        } else {
+          releaseWakeLock();
+          showToast("Блокировка сна снята");
+        }
+        updateWakeLockUI();
+        setStageMenuOpen(false);
+      });
+    }
+
     if (el.localQuality) {
       el.localQuality.addEventListener("change", () => {
         manualQuality = el.localQuality.value || "auto";
@@ -3146,8 +3488,13 @@
       }
     };
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) recoverConnection();
+      if (!document.hidden) {
+        recoverConnection();
+        if (wantWakeLock) requestWakeLock();
+      }
     });
+    updateWakeLockUI();
+    if (wantWakeLock) requestWakeLock();
     window.addEventListener("focus", recoverConnection);
     window.addEventListener("online", recoverConnection);
 

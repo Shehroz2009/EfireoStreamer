@@ -67,7 +67,9 @@
   <main id="app-layout" class="layout">
     <section class="primary-column" aria-label="Трансляция">
       <div id="stage" class="stage" data-kind="audio">
-        <video id="video-player" class="media-video" playsinline webkit-playsinline preload="none" hidden></video>
+        <video id="video-player" class="media-video" playsinline webkit-playsinline preload="none" hidden>
+          <track id="video-subtitles" kind="subtitles" srclang="ru" label="Субтитры">
+        </video>
         <audio id="audio-player" preload="none"></audio>
 
         <div id="audio-stage" class="audio-stage">
@@ -122,6 +124,18 @@
           <button type="button" id="btn-webrtc" class="stage-menu-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false" title="Режим WebRTC (задержка <1с)" hidden>
             <span>WebRTC (&lt;1с)</span>
             <span id="webrtc-state-val" class="stage-menu-val">Выкл</span>
+          </button>
+          <button type="button" id="btn-pcm-sync" class="stage-menu-item" role="menuitemcheckbox" aria-checked="true" aria-pressed="true" title="Синхронный live-звук через WebSocket + Web Audio" hidden>
+            <span>Синхро-эфир (PCM)</span>
+            <span id="pcm-sync-state-val" class="stage-menu-val">Вкл</span>
+          </button>
+          <button type="button" id="btn-subtitles" class="stage-menu-item" role="menuitemcheckbox" aria-checked="true" aria-pressed="true" title="Показать или скрыть субтитры" hidden>
+            <span>Субтитры</span>
+            <span id="subtitles-state-val" class="stage-menu-val">Вкл</span>
+          </button>
+          <button type="button" id="btn-wakelock" class="stage-menu-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false" title="Не гасить экран во время эфира (для стабильной синхронизации)" hidden>
+            <span>Не гасить экран</span>
+            <span id="wakelock-state-val" class="stage-menu-val">Выкл</span>
           </button>
           <button type="button" id="btn-resync" class="stage-menu-item" role="menuitem" title="Синхронизироваться с сервером">
             <span>Синхронизация</span>
@@ -400,7 +414,10 @@
           <h2 id="queue-heading">Очередь эфира</h2>
           <p id="queue-summary" class="queue-summary">Загрузка…</p>
         </div>
-        <div id="queue-badges" class="queue-badges"></div>
+        <div class="queue-header-right">
+          <a id="btn-export-playlist" href="/api/playlist.m3u" download="lanstream-playlist.m3u" class="header-btn export-playlist-btn" title="Сохранить очередь в .m3u плейлист" hidden>Сохранить .m3u</a>
+          <div id="queue-badges" class="queue-badges"></div>
+        </div>
       </div>
 
       <div id="queue-search-wrap" class="queue-search-wrap">

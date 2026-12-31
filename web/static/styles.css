@@ -2074,3 +2074,21 @@ input[type="checkbox"].switch-input.switch-fallback:checked::after {
   width: 100%;
   justify-content: center;
 }
+
+.queue-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.export-playlist-btn {
+  min-block-size: 30px;
+  padding: 0 10px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.export-playlist-btn[hidden] {
+  display: none;
+}

@@ -65,7 +65,12 @@ func (h *transcodeHub) Close() {
 
 // Serve streams a shared transcoded track for (track.ID, quality) to the HTTP response.
 func (h *transcodeHub) Serve(w http.ResponseWriter, r *http.Request, track media.Track, startSec float64, quality player.Quality) error {
-	args, contentType := buildTranscodeArgs(track, startSec, quality)
+	return h.ServeWithEncoder(w, r, track, startSec, quality, "libx264")
+}
+
+// ServeWithEncoder streams a shared transcoded track using the specified video encoder.
+func (h *transcodeHub) ServeWithEncoder(w http.ResponseWriter, r *http.Request, track media.Track, startSec float64, quality player.Quality, videoEncoder string) error {
+	args, contentType := buildTranscodeArgsForEncoder(track, startSec, quality, videoEncoder)
 	key := transcodeKey{trackID: track.ID, quality: quality}
 
 	isLiveAudio := track.IsLive && contentType == "audio/mpeg"
