@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -21,8 +22,56 @@ import (
 
 const (
 	maxRemotePlaylistBytes = 4 * 1024 * 1024 // 4 MiB
+	maxHTMLProbeBytes      = 512 * 1024      // 512 KiB
 	ytCacheTTL             = 15 * time.Minute
 )
+
+var (
+	reSnippetHref   = regexp.MustCompile(`(?i)href\s*=\s*["'](https?://[^"']+)["']`)
+	reSnippetSrc    = regexp.MustCompile(`(?i)src\s*=\s*["'](https?://[^"']+)["']`)
+	reHTMLTitle     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	reStreamURL     = regexp.MustCompile(`https?://[^\s"'<>\\]+(?:\.(?:mp3|aac|ogg|opus|m3u8|pls|m3u)|/stream|/live|/radio)[^\s"'<>\\]*`)
+	reRadiopotokID  = regexp.MustCompile(`(?i)radiopotok\.ru/radio/(\d+)`)
+)
+
+func extractURLFromSnippet(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.Contains(s, "<") {
+		return s
+	}
+	if m := reSnippetHref.FindStringSubmatch(s); len(m) >= 2 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := reSnippetSrc.FindStringSubmatch(s); len(m) >= 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return s
+}
+
+func extractTitleFromHTML(body string) string {
+	m := reHTMLTitle.FindStringSubmatch(body)
+	if len(m) < 2 {
+		return ""
+	}
+	t := strings.Join(strings.Fields(m[1]), " ")
+	return strings.TrimSpace(t)
+}
+
+func extractStreamCandidate(body string) string {
+	normalized := strings.ReplaceAll(body, `\/`, `/`)
+	matches := reStreamURL.FindAllString(normalized, -1)
+	for _, cand := range matches {
+		lower := strings.ToLower(cand)
+		if strings.HasSuffix(lower, ".js") || strings.HasSuffix(lower, ".css") || strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".svg") || strings.HasSuffix(lower, ".ico") {
+			continue
+		}
+		if strings.Contains(lower, "radiopotok.ru/radio/") || strings.Contains(lower, "radiopotok.ru/f/script") {
+			continue
+		}
+		return strings.TrimRight(cand, `",;)]}`)
+	}
+	return ""
+}
 
 // IsRemoteURL reports whether s starts with http:// or https://.
 func IsRemoteURL(s string) bool {
@@ -45,19 +94,23 @@ func IsYouTubeURL(raw string) bool {
 }
 
 // LoadRemoteInput resolves an online radio, IPTV playlist (.m3u/.m3u8/.pls),
-// live HLS stream, direct HTTP media URL, or YouTube video/playlist into Tracks.
+// HTML embed snippet / radio page, live HLS stream, direct HTTP media URL,
+// or YouTube video/playlist into Tracks.
 func LoadRemoteInput(rawURL, customTitle string) ([]Track, error) {
-	rawURL = strings.TrimSpace(rawURL)
+	rawURL = extractURLFromSnippet(rawURL)
 	if !IsRemoteURL(rawURL) {
 		return nil, fmt.Errorf("некорректная ссылка: %s", rawURL)
 	}
 	if IsYouTubeURL(rawURL) {
 		return loadYouTubeURL(rawURL, customTitle)
 	}
-	return loadHTTPURL(rawURL, customTitle)
+	return loadHTTPURL(rawURL, customTitle, 0)
 }
 
-func loadHTTPURL(rawURL, customTitle string) ([]Track, error) {
+func loadHTTPURL(rawURL, customTitle string, depth int) ([]Track, error) {
+	if depth > 2 {
+		return nil, errors.New("слишком много перенаправлений при поиске аудиопотока")
+	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -132,6 +185,37 @@ func loadHTTPURL(rawURL, customTitle string) ([]Track, error) {
 			tracks[0].Title = strings.TrimSpace(customTitle)
 		}
 		return tracks, nil
+	}
+
+	// HTML radio page or JS widget snippet: try extracting a direct audio/video stream URL.
+	if strings.HasPrefix(ctype, "text/html") || strings.HasPrefix(ctype, "application/javascript") || strings.HasPrefix(ctype, "text/javascript") {
+		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxHTMLProbeBytes))
+		if err != nil {
+			return nil, fmt.Errorf("ошибка чтения страницы %s: %w", rawURL, err)
+		}
+		body := string(bodyBytes)
+		pageTitle := strings.TrimSpace(customTitle)
+		if pageTitle == "" && strings.HasPrefix(ctype, "text/html") {
+			pageTitle = extractTitleFromHTML(body)
+		}
+		cand := extractStreamCandidate(body)
+		if cand == "" {
+			if m := reRadiopotokID.FindStringSubmatch(rawURL); len(m) >= 2 {
+				scriptURL := "https://radiopotok.ru/f/script6.1/" + m[1] + ".js"
+				if sreq, sErr := http.NewRequest(http.MethodGet, scriptURL, nil); sErr == nil {
+					sreq.Header.Set("User-Agent", "LANStream/1.6")
+					if sresp, sErr := client.Do(sreq); sErr == nil {
+						sbody, _ := io.ReadAll(io.LimitReader(sresp.Body, maxHTMLProbeBytes))
+						_ = sresp.Body.Close()
+						cand = extractStreamCandidate(string(sbody))
+					}
+				}
+			}
+		}
+		if cand != "" && cand != rawURL {
+			return loadHTTPURL(cand, pageTitle, depth+1)
+		}
+		return nil, errors.New("Это HTML-страница, а не прямая ссылка на аудиопоток. Найдите прямую ссылку (.mp3 / .aac / .m3u8 / .pls) через F12 → Сеть (Network → Media) или на radio-browser.info")
 	}
 
 	// Direct HTTP audio/video stream or file.

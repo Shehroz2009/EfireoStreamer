@@ -74,10 +74,21 @@
     addUrlForm: $("add-url-form"),
     addUrlInput: $("add-url-input"),
     btnAddUrlPlay: $("btn-add-url-play"),
+    uploadRow: $("upload-row"),
     uploadFilesInput: $("upload-files-input"),
     btnUploadFiles: $("btn-upload-files"),
     addPathForm: $("add-path-form"),
     addPathInput: $("add-path-input"),
+    btnOpenFS: $("btn-open-fs"),
+    fsModal: $("fs-modal"),
+    fsCurrentPath: $("fs-current-path"),
+    btnFSUp: $("btn-fs-up"),
+    btnFSRoots: $("btn-fs-roots"),
+    btnFSClose: $("btn-fs-close"),
+    fsShortcuts: $("fs-shortcuts"),
+    fsList: $("fs-list"),
+    btnFSPickDir: $("btn-fs-pick-dir"),
+    btnFSAddSelected: $("btn-fs-add-selected"),
     hostControlsHint: $("host-controls-hint"),
     hostToolbar: $("host-toolbar"),
     qualitySelect: $("quality-select"),
@@ -1327,30 +1338,174 @@
     }
   }
 
-  async function addServerLocalPath() {
-    if (!el.addPathInput) return;
-    const p = el.addPathInput.value.trim();
-    if (!p) {
-      showToast("Укажите путь к файлу или папке на сервере");
-      return;
-    }
+  async function addServerPaths(paths, playNow) {
+    if (!paths || paths.length === 0) return;
     try {
       const res = await fetch("/api/host/media/add-path", {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ path: p, playNow: false }),
+        body: JSON.stringify({ paths, playNow: Boolean(playNow) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         showToast((data && data.error) ? data.error : "Не удалось добавить путь");
         return;
       }
-      el.addPathInput.value = "";
       if (data.state) applySnapshot(data.state);
-      showToast(`Добавлено с сервера: ${data.added || 1}`);
+      showToast(`Добавлено с сервера: ${data.added || paths.length}`);
     } catch (_e) {
       showToast("Ошибка связи с сервером");
     }
+  }
+
+  let fsCurrentDir = "";
+  let fsParentDir = "";
+  let fsSelectedPaths = {};
+
+  function updateFSSelectedButton() {
+    if (!el.btnFSAddSelected) return;
+    const count = Object.keys(fsSelectedPaths).length;
+    el.btnFSAddSelected.textContent = `Добавить выбранные (${count})`;
+    el.btnFSAddSelected.disabled = count === 0;
+  }
+
+  function closeFSBrowser() {
+    if (el.fsModal) el.fsModal.hidden = true;
+  }
+
+  function formatFileSize(bytes) {
+    if (!bytes || bytes <= 0) return "";
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} ГБ`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+    return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
+  }
+
+  async function openFSBrowser(dirPath) {
+    if (!el.fsModal || !el.fsList) return;
+    el.fsModal.hidden = false;
+    el.fsList.innerHTML = "<div class='fs-meta' style='padding:14px;'>Загрузка…</div>";
+    try {
+      const qs = new URLSearchParams();
+      if (dirPath) qs.set("path", dirPath);
+      if (queryToken) qs.set("token", queryToken);
+      const res = await fetch(`/api/host/fs/list?${qs.toString()}`, {
+        headers: authHeaders(),
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        el.fsList.innerHTML = "";
+        showToast((data && data.error) ? data.error : "Не удалось открыть папку");
+        return;
+      }
+      renderFSBrowser(data);
+    } catch (_e) {
+      showToast("Ошибка связи с сервером");
+    }
+  }
+
+  function renderFSBrowser(data) {
+    fsCurrentDir = data.path || "";
+    fsParentDir = data.parent || "";
+    if (el.fsCurrentPath) {
+      el.fsCurrentPath.textContent = fsCurrentDir === "__roots__" ? "Диски и папки" : fsCurrentDir;
+    }
+    if (el.btnFSUp) {
+      el.btnFSUp.disabled = !fsParentDir;
+    }
+    if (el.btnFSPickDir) {
+      el.btnFSPickDir.disabled = !fsCurrentDir || fsCurrentDir === "__roots__";
+    }
+
+    if (el.fsShortcuts) {
+      el.fsShortcuts.innerHTML = "";
+      const sc = Array.isArray(data.shortcuts) ? data.shortcuts : [];
+      for (let i = 0; i < sc.length; i++) {
+        const item = sc[i];
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "fs-shortcut-btn";
+        b.textContent = item.name;
+        b.addEventListener("click", () => openFSBrowser(item.path));
+        el.fsShortcuts.append(b);
+      }
+    }
+
+    el.fsList.innerHTML = "";
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    if (entries.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "fs-meta";
+      empty.style.padding = "14px";
+      empty.textContent = "В этой папке нет поддерживаемых медиафайлов или подпапок.";
+      el.fsList.append(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < entries.length; i++) {
+      const ent = entries[i];
+      const row = document.createElement("div");
+      row.className = "fs-row";
+      row.setAttribute("role", "listitem");
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = Boolean(fsSelectedPaths[ent.path]);
+      cb.addEventListener("change", () => {
+        if (cb.checked) fsSelectedPaths[ent.path] = true;
+        else delete fsSelectedPaths[ent.path];
+        updateFSSelectedButton();
+      });
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-item-btn";
+      const icon = ent.isDir ? "📁 " : (ent.kind === "video" ? "🎬 " : (ent.kind === "playlist" ? "📋 " : "🎵 "));
+      btn.textContent = icon + ent.name;
+      btn.title = ent.path;
+      btn.addEventListener("click", () => {
+        if (ent.isDir) {
+          openFSBrowser(ent.path);
+        } else {
+          if (el.addPathInput) el.addPathInput.value = ent.path;
+          closeFSBrowser();
+        }
+      });
+
+      row.append(cb, btn);
+      if (ent.isDir) {
+        const useBtn = document.createElement("button");
+        useBtn.type = "button";
+        useBtn.className = "fs-shortcut-btn";
+        useBtn.textContent = "Выбрать";
+        useBtn.addEventListener("click", () => {
+          if (el.addPathInput) el.addPathInput.value = ent.path;
+          closeFSBrowser();
+        });
+        row.append(useBtn);
+      } else {
+        const meta = document.createElement("span");
+        meta.className = "fs-meta tabular";
+        meta.textContent = formatFileSize(ent.size);
+        row.append(meta);
+      }
+      frag.append(row);
+    }
+    el.fsList.append(frag);
+    updateFSSelectedButton();
+  }
+
+  function addServerLocalPath() {
+    if (!el.addPathInput) return;
+    const p = el.addPathInput.value.trim();
+    if (!p) {
+      showToast("Укажите путь к файлу или папке на сервере");
+      return;
+    }
+    addServerPaths([p], false).then(() => {
+      el.addPathInput.value = "";
+    });
   }
 
   function votesByTrackMap() {
@@ -2350,6 +2505,10 @@
     if (el.hostAddCard) {
       el.hostAddCard.hidden = !hasActiveControls();
     }
+    if (el.uploadRow) {
+      // На сервере (хосте) загрузка самому себе бессмысленна — показываем только допущенным зрителям.
+      el.uploadRow.hidden = isHost || !hasActiveControls();
+    }
     if (el.addPathForm) {
       el.addPathForm.hidden = !isHost;
     }
@@ -2455,6 +2614,49 @@
       el.addPathForm.addEventListener("submit", (e) => {
         e.preventDefault();
         addServerLocalPath();
+      });
+    }
+    if (el.btnOpenFS) {
+      el.btnOpenFS.addEventListener("click", () => {
+        fsSelectedPaths = {};
+        updateFSSelectedButton();
+        const cur = el.addPathInput ? el.addPathInput.value.trim() : "";
+        openFSBrowser(cur);
+      });
+    }
+    if (el.btnFSUp) {
+      el.btnFSUp.addEventListener("click", () => {
+        if (fsParentDir) openFSBrowser(fsParentDir);
+      });
+    }
+    if (el.btnFSRoots) {
+      el.btnFSRoots.addEventListener("click", () => openFSBrowser("__roots__"));
+    }
+    if (el.btnFSClose) {
+      el.btnFSClose.addEventListener("click", () => closeFSBrowser());
+    }
+    if (el.fsModal) {
+      el.fsModal.addEventListener("click", (e) => {
+        if (e.target === el.fsModal) closeFSBrowser();
+      });
+    }
+    if (el.btnFSPickDir) {
+      el.btnFSPickDir.addEventListener("click", () => {
+        if (fsCurrentDir && fsCurrentDir !== "__roots__" && el.addPathInput) {
+          el.addPathInput.value = fsCurrentDir;
+          closeFSBrowser();
+        }
+      });
+    }
+    if (el.btnFSAddSelected) {
+      el.btnFSAddSelected.addEventListener("click", () => {
+        const list = Object.keys(fsSelectedPaths);
+        if (list.length === 0) return;
+        addServerPaths(list, false).then(() => {
+          fsSelectedPaths = {};
+          updateFSSelectedButton();
+          closeFSBrowser();
+        });
       });
     }
     if (el.btnTryHTTPS) {

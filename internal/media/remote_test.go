@@ -80,3 +80,37 @@ func TestLoadRemoteInputIPTVAndHLSAndPLSAndRadio(t *testing.T) {
 		t.Fatalf("unexpected radio track: %+v err=%v", radioTracks, err)
 	}
 }
+
+func TestLoadRemoteInputFromHTMLAndSnippet(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/stream.mp3", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+	})
+	var baseURL string
+	mux.HandleFunc("/radio/page", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><head><title>Cool Radio</title></head><body><script>var s=\"" + baseURL + "/stream.mp3\";</script></body></html>"))
+	})
+	mux.HandleFunc("/empty", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><body>No stream here</body></html>"))
+	})
+
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	baseURL = ts.URL
+
+	snippet := `<div class="RP-SCRIPT"><a class="RP-LINK" href="` + ts.URL + `/radio/page">Cool Radio</a></div>`
+	tracks, err := LoadRemoteInput(snippet, "")
+	if err != nil || len(tracks) != 1 {
+		t.Fatalf("expected 1 extracted track from HTML snippet, got len=%d err=%v", len(tracks), err)
+	}
+	if tracks[0].SourceURL != ts.URL+"/stream.mp3" || tracks[0].Title != "Cool Radio" {
+		t.Fatalf("unexpected extracted track: %+v", tracks[0])
+	}
+
+	if _, err := LoadRemoteInput(ts.URL+"/empty", ""); err == nil {
+		t.Fatalf("expected helpful error for HTML page with no stream URL")
+	}
+}

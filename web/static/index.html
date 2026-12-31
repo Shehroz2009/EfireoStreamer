@@ -350,11 +350,11 @@
         </div>
         <form id="add-url-form" class="add-media-row">
           <label class="sr-only" for="add-url-input">Ссылка на поток, радио, ТВ или YouTube</label>
-          <input type="url" id="add-url-input" class="text-input" placeholder="Ссылка: радио, ТВ (.m3u8/.m3u), YouTube, видео…" autocomplete="off">
+          <input type="text" id="add-url-input" class="text-input" placeholder="Ссылка: радио, ТВ (.m3u8/.m3u), YouTube, видео или код виджета…" autocomplete="off">
           <button type="submit" id="btn-add-url-queue" class="header-btn">В очередь</button>
           <button type="button" id="btn-add-url-play" class="primary-btn">Играть</button>
         </form>
-        <div class="add-media-row">
+        <div id="upload-row" class="add-media-row" hidden>
           <label class="sr-only" for="upload-files-input">Загрузить локальные файлы</label>
           <input type="file" id="upload-files-input" class="text-input file-input" multiple accept="audio/*,video/*">
           <button type="button" id="btn-upload-files" class="header-btn">Загрузить файлы</button>
@@ -362,6 +362,7 @@
         <form id="add-path-form" class="add-media-row" hidden>
           <label class="sr-only" for="add-path-input">Локальный путь на сервере</label>
           <input type="text" id="add-path-input" class="text-input" placeholder="Путь к файлу или папке на сервере…" autocomplete="off">
+          <button type="button" id="btn-open-fs" class="header-btn">Выбрать файл…</button>
           <button type="submit" id="btn-add-path" class="header-btn">Добавить путь</button>
         </form>
       </section>
@@ -438,6 +439,28 @@
   </main>
 
   <p id="live-status" class="toast" role="status" aria-live="polite"></p>
+
+  <div id="fs-modal" class="fs-modal" role="dialog" aria-modal="true" aria-label="Выбор файла или папки на сервере" hidden>
+    <div class="fs-dialog">
+      <div class="fs-head">
+        <div class="fs-head-left">
+          <strong>Файлы на сервере</strong>
+          <span id="fs-current-path" class="fs-path"></span>
+        </div>
+        <div class="fs-head-actions">
+          <button type="button" id="btn-fs-up" class="header-btn">⬆ Вверх</button>
+          <button type="button" id="btn-fs-roots" class="header-btn">Диски</button>
+          <button type="button" id="btn-fs-close" class="icon-btn ca-close" aria-label="Закрыть">✕</button>
+        </div>
+      </div>
+      <div id="fs-shortcuts" class="fs-shortcuts"></div>
+      <div id="fs-list" class="fs-list scroller" role="list"></div>
+      <div class="fs-foot">
+        <button type="button" id="btn-fs-pick-dir" class="header-btn">Вставить текущую папку</button>
+        <button type="button" id="btn-fs-add-selected" class="primary-btn" disabled>Добавить выбранные (0)</button>
+      </div>
+    </div>
+  </div>
 
   <script src="/assets/app.js" defer></script>
 </body>

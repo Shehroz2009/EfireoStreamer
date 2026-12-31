@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +137,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/host/media/upload", s.handleHostUpload)
 	s.mux.HandleFunc("/api/host/media/add-path", s.handleHostAddPath)
 	s.mux.HandleFunc("/api/host/media/remove", s.handleHostRemoveTrack)
+	s.mux.HandleFunc("/api/host/fs/list", s.handleHostFSList)
 	s.mux.HandleFunc("/api/cover/", s.handleCover)
 
 	s.mux.HandleFunc("/stream/live.mp3", s.handleLiveMP3)
@@ -1411,6 +1414,149 @@ func (s *Server) handleHostUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type fsEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir"`
+	Kind  string `json:"kind,omitempty"` // "audio" | "video" | "playlist"
+	Size  int64  `json:"size,omitempty"`
+}
+
+func isPlaylistFileExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".m3u", ".m3u8", ".pls", ".json", ".txt":
+		return true
+	}
+	return false
+}
+
+func buildFSShortcuts() []fsEntry {
+	var shortcuts []fsEntry
+	seen := make(map[string]bool)
+	addIfDir := func(name, p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			return
+		}
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			seen[clean] = true
+			shortcuts = append(shortcuts, fsEntry{Name: name, Path: clean, IsDir: true})
+		}
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		addIfDir("Домашняя", home)
+		addIfDir("Desktop", filepath.Join(home, "Desktop"))
+		addIfDir("Downloads", filepath.Join(home, "Downloads"))
+		addIfDir("Music", filepath.Join(home, "Music"))
+		addIfDir("Videos", filepath.Join(home, "Videos"))
+		addIfDir("storage (Termux)", filepath.Join(home, "storage"))
+	}
+	if runtime.GOOS == "windows" {
+		for letter := 'A'; letter <= 'Z'; letter++ {
+			root := string(letter) + `:\`
+			addIfDir(root, root)
+		}
+	} else {
+		addIfDir("/sdcard", "/sdcard")
+		addIfDir("/", "/")
+	}
+	return shortcuts
+}
+
+func (s *Server) handleHostFSList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isHostAuthorized(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Доступно только хосту сервера"})
+		return
+	}
+
+	shortcuts := buildFSShortcuts()
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rawPath == "__roots__" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":      "__roots__",
+			"parent":    "",
+			"shortcuts": shortcuts,
+			"entries":   shortcuts,
+		})
+		return
+	}
+
+	if rawPath == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			rawPath = home
+		} else {
+			rawPath = "."
+		}
+	}
+	cleanPath := filepath.Clean(rawPath)
+	if abs, err := filepath.Abs(cleanPath); err == nil {
+		cleanPath = abs
+	}
+
+	dirEntries, err := os.ReadDir(cleanPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	parent := filepath.Dir(cleanPath)
+	if parent == cleanPath {
+		parent = "__roots__"
+	}
+
+	entries := make([]fsEntry, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		name := de.Name()
+		full := filepath.Join(cleanPath, name)
+		if de.IsDir() {
+			entries = append(entries, fsEntry{Name: name, Path: full, IsDir: true})
+			continue
+		}
+		ext := filepath.Ext(name)
+		kind := ""
+		if k, _, _, ok := media.ClassifyExtension(ext); ok {
+			kind = string(k)
+		} else if isPlaylistFileExt(ext) {
+			kind = "playlist"
+		} else {
+			continue
+		}
+		var sz int64
+		if info, ierr := de.Info(); ierr == nil {
+			sz = info.Size()
+		}
+		entries = append(entries, fsEntry{
+			Name:  name,
+			Path:  full,
+			IsDir: false,
+			Kind:  kind,
+			Size:  sz,
+		})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":      cleanPath,
+		"parent":    parent,
+		"shortcuts": shortcuts,
+		"entries":   entries,
+	})
+}
+
 func (s *Server) handleHostAddPath(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1421,20 +1567,34 @@ func (s *Server) handleHostAddPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		Path    string `json:"path"`
-		PlayNow bool   `json:"playNow"`
+		Path      string   `json:"path"`
+		Paths     []string `json:"paths"`
+		Recursive *bool    `json:"recursive"`
+		PlayNow   bool     `json:"playNow"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	target := strings.TrimSpace(payload.Path)
-	if target == "" {
+	var targets []string
+	if p := strings.TrimSpace(payload.Path); p != "" {
+		targets = append(targets, p)
+	}
+	for _, p := range payload.Paths {
+		if t := strings.TrimSpace(p); t != "" {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "укажите путь к файлу или папке"})
 		return
 	}
-	tracks, err := media.LoadInputs([]string{target}, media.ScanOptions{
-		Recursive:  true,
+	rec := true
+	if payload.Recursive != nil {
+		rec = *payload.Recursive
+	}
+	tracks, err := media.LoadInputs(targets, media.ScanOptions{
+		Recursive:  rec,
 		UseFFprobe: media.HasFFprobe(),
 	})
 	if err != nil {

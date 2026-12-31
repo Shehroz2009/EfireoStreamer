@@ -605,3 +605,82 @@ func TestAddPathHostOnly(t *testing.T) {
 		t.Fatalf("expected 200 for host on add-path, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestFSListAndMultiPathHostOnly(t *testing.T) {
+	eng := player.NewEngine(player.Config{
+		Mode:     player.ModeMedia,
+		AutoPlay: true,
+	})
+	defer eng.Close()
+	eng.SetViewerControl("granted-viewer", true)
+	srv := New(Config{
+		Engine:                eng,
+		StaticFS:              web.StaticFS(),
+		HostToken:             "12345678",
+		AllowLocalhostControl: true,
+		Port:                  8080,
+	})
+	defer srv.Close()
+
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "one.mp3")
+	f2 := filepath.Join(dir, "two.mp3")
+	ignored := filepath.Join(dir, "notes.pdf")
+	if err := os.WriteFile(f1, []byte("ID3\x03\x00\x00\x00\x00\x00\x00A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("ID3\x03\x00\x00\x00\x00\x00\x00B"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ignored, []byte("PDF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-host (even granted viewer) gets 403 on /api/host/fs/list.
+	req := httptest.NewRequest(http.MethodGet, "/api/host/fs/list?path="+dir, nil)
+	req.RemoteAddr = "198.51.100.55:1234"
+	req.Header.Set("X-Client-Id", "granted-viewer")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-host fs/list, got %d", rec.Code)
+	}
+
+	// Host lists directory and sees only supported media files.
+	req = httptest.NewRequest(http.MethodGet, "/api/host/fs/list?path="+dir, nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for host fs/list, got %d %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Entries []fsEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Entries) != 2 {
+		t.Fatalf("expected 2 media entries (excluding pdf), got %+v", listResp.Entries)
+	}
+
+	// Multi-path add-path adds both files directly with zero upload.
+	payload, _ := json.Marshal(map[string]any{"paths": []string{f1, f2}})
+	req = httptest.NewRequest(http.MethodPost, "/api/host/media/add-path", bytes.NewReader(payload))
+	req.RemoteAddr = "127.0.0.1:50000"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for multi-path add, got %d %s", rec.Code, rec.Body.String())
+	}
+	var addResp struct {
+		Added int             `json:"added"`
+		State player.Snapshot `json:"state"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &addResp); err != nil {
+		t.Fatal(err)
+	}
+	if addResp.Added != 2 || len(addResp.State.Queue) != 2 {
+		t.Fatalf("expected 2 added and 2 in queue, got added=%d queue=%d", addResp.Added, len(addResp.State.Queue))
+	}
+}
