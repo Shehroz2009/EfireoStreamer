@@ -88,14 +88,10 @@ func (e *Engine) CastRequestVote(clientID string, trackID int, vote int) (Snapsh
 
 	if len(rec.votes) == 0 {
 		delete(e.requests, trackID)
-	} else {
+	} else if e.viewers >= 2 {
 		likes, dislikes := countVoteMap(rec.votes)
 		score := likes - dislikes
-		activeViewers := e.viewers
-		if activeViewers < 1 {
-			activeViewers = 1
-		}
-		negThreshold := int(math.Ceil(0.6 * float64(activeViewers)))
+		negThreshold := int(math.Ceil(0.6 * float64(e.viewers)))
 		if dislikes > 0 && score <= -negThreshold {
 			delete(e.requests, trackID)
 		}

@@ -88,3 +88,28 @@ func TestEnqueueRequestNext(t *testing.T) {
 		t.Fatalf("expected track 2 immediately after current track 0, got queue=%+v", snap.Queue)
 	}
 }
+
+func TestRequestSignedNegativeScore(t *testing.T) {
+	// With 0 viewers (e.g. host on /control), a dislike must keep score = -1 instead of deleting immediately.
+	eng := newRequestTestEngine(t)
+	eng.CastRequestVote("host", 1, -1)
+	reqs := eng.ListRequests()
+	if len(reqs) != 1 || reqs[0].TrackID != 1 || reqs[0].Score != -1 || reqs[0].Dislikes != 1 {
+		t.Fatalf("expected signed score -1 with 0 viewers, got %+v", reqs)
+	}
+
+	// With 1 viewer, a dislike must also keep score = -1.
+	eng.RegisterViewer("v1", "10.0.0.1", "test", "v1")
+	eng.CastRequestVote("v1", 2, -1)
+	reqs = eng.ListRequests()
+	found := false
+	for _, r := range reqs {
+		if r.TrackID == 2 && r.Score == -1 && r.Dislikes == 1 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected track 2 with signed score -1 for 1 viewer, got %+v", reqs)
+	}
+}
