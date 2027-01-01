@@ -2,6 +2,7 @@ package media
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ const (
 	maxRemotePlaylistBytes = 4 * 1024 * 1024 // 4 MiB
 	maxHTMLProbeBytes      = 512 * 1024      // 512 KiB
 	ytCacheTTL             = 15 * time.Minute
+	ytUpdateCooldown       = 12 * time.Hour
 	// BrowserUserAgent is used when fetching remote radio/stream URLs because
 	// many stations reject default Go/Lavf user agents.
 	BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -455,20 +457,117 @@ func HasYtDlp() bool {
 	return err == nil
 }
 
-// EnsureYtDlp ensures yt-dlp is present in PATH or downloads it into binDir.
-func EnsureYtDlp(binDir string) bool {
-	if HasYtDlp() {
+var (
+	ytUpdateMu          sync.Mutex
+	ytLastUpdateAttempt time.Time
+)
+
+func ytDlpExeName() string {
+	if runtime.GOOS == "windows" {
+		return "yt-dlp.exe"
+	}
+	return "yt-dlp"
+}
+
+func downloadYtDlp(localPath string) error {
+	asset := ytDlpAssetName(runtime.GOOS, runtime.GOARCH)
+	if asset == "" {
+		return fmt.Errorf("авто-загрузка yt-dlp для %s/%s не поддерживается", runtime.GOOS, runtime.GOARCH)
+	}
+	dlURL := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/" + asset
+	client := &http.Client{Timeout: 60 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, dlURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "EfireoStreamer-yt-dlp-Bootstrap")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("yt-dlp вернул HTTP %d", resp.StatusCode)
+	}
+
+	tmpPath := localPath + ".tmp"
+	f, err := os.Create(tmpPath)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	_ = os.Chmod(tmpPath, 0o755)
+	if err := os.Rename(tmpPath, localPath); err != nil {
+		// On Windows, os.Rename may fail if destination exists; swap via .bak.
+		bakPath := localPath + ".bak"
+		_ = os.Remove(bakPath)
+		if rerr := os.Rename(localPath, bakPath); rerr == nil {
+			if rerr2 := os.Rename(tmpPath, localPath); rerr2 != nil {
+				_ = os.Rename(bakPath, localPath)
+				_ = os.Remove(tmpPath)
+				return rerr2
+			}
+			_ = os.Remove(bakPath)
+			return nil
+		}
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// tryAutoUpdateYtDlp updates yt-dlp ONLY after an error (never touches a working
+// binary), rate-limited to once every 12 hours.
+func tryAutoUpdateYtDlp() bool {
+	ytUpdateMu.Lock()
+	if !ytLastUpdateAttempt.IsZero() && time.Since(ytLastUpdateAttempt) < ytUpdateCooldown {
+		ytUpdateMu.Unlock()
+		return false
+	}
+	ytLastUpdateAttempt = time.Now()
+	ytUpdateMu.Unlock()
+
+	if ytDlpAssetName(runtime.GOOS, runtime.GOARCH) != "" {
+		localPath := filepath.Join(binaryDir(), ytDlpExeName())
+		fmt.Printf("yt-dlp вернул ошибку — обновляю до последней версии (%s) ...\n", localPath)
+		if err := downloadYtDlp(localPath); err != nil {
+			fmt.Fprintf(os.Stderr, "Предупреждение: не удалось обновить yt-dlp: %v\n", err)
+			return false
+		}
+		fmt.Printf("yt-dlp успешно обновлён: %s\n", localPath)
 		return true
 	}
+
+	// On Android/iOS/unsupported binary targets, try `yt-dlp -U`.
+	fmt.Println("yt-dlp вернул ошибку — пробую обновить через yt-dlp -U ...")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ctx, ytDlpBin(), "-U").Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Предупреждение: yt-dlp -U завершился с ошибкой: %v\n", err)
+		return false
+	}
+	fmt.Println("yt-dlp успешно обновлён.")
+	return true
+}
+
+// EnsureYtDlp ensures yt-dlp is present in PATH or downloads it into binDir.
+func EnsureYtDlp(binDir string) bool {
 	if binDir == "" {
 		binDir = binaryDir()
 	}
-	exeName := "yt-dlp"
-	if runtime.GOOS == "windows" {
-		exeName = "yt-dlp.exe"
-	}
-	localPath := filepath.Join(binDir, exeName)
+	localPath := filepath.Join(binDir, ytDlpExeName())
 	if _, err := os.Stat(localPath); err == nil {
+		return true
+	}
+	if HasYtDlp() {
 		return true
 	}
 	if runtime.GOOS == "android" {
@@ -480,45 +579,14 @@ func EnsureYtDlp(binDir string) bool {
 		return false
 	}
 
-	asset := ytDlpAssetName(runtime.GOOS, runtime.GOARCH)
-	if asset == "" {
+	if ytDlpAssetName(runtime.GOOS, runtime.GOARCH) == "" {
 		fmt.Fprintf(os.Stderr, "Предупреждение: авто-загрузка yt-dlp для %s/%s не поддерживается.\n", runtime.GOOS, runtime.GOARCH)
 		return false
 	}
 
-	dlURL := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/" + asset
 	fmt.Printf("yt-dlp не найден — скачиваю в %s ...\n", binDir)
-	client := &http.Client{Timeout: 60 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, dlURL, nil)
-	if err != nil {
-		return false
-	}
-	req.Header.Set("User-Agent", "EfireoStreamer-yt-dlp-Bootstrap")
-	resp, err := client.Do(req)
-	if err != nil {
+	if err := downloadYtDlp(localPath); err != nil {
 		fmt.Fprintf(os.Stderr, "Предупреждение: не удалось скачать yt-dlp: %v\n", err)
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "Предупреждение: yt-dlp вернул HTTP %d\n", resp.StatusCode)
-		return false
-	}
-
-	tmpPath := localPath + ".tmp"
-	f, err := os.Create(tmpPath)
-	if err != nil {
-		return false
-	}
-	_, copyErr := io.Copy(f, resp.Body)
-	closeErr := f.Close()
-	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(tmpPath)
-		return false
-	}
-	_ = os.Chmod(tmpPath, 0o755)
-	if err := os.Rename(tmpPath, localPath); err != nil {
-		_ = os.Remove(tmpPath)
 		return false
 	}
 	fmt.Printf("yt-dlp успешно установлен: %s\n", localPath)
@@ -526,16 +594,14 @@ func EnsureYtDlp(binDir string) bool {
 }
 
 func ytDlpBin() string {
-	if p, err := exec.LookPath("yt-dlp"); err == nil {
-		return p
-	}
-	exeName := "yt-dlp"
-	if runtime.GOOS == "windows" {
-		exeName = "yt-dlp.exe"
-	}
-	local := filepath.Join(binaryDir(), exeName)
+	// Prefer a local binary next to the server executable so on-error updates
+	// override an outdated system-wide yt-dlp.
+	local := filepath.Join(binaryDir(), ytDlpExeName())
 	if _, err := os.Stat(local); err == nil {
 		return local
+	}
+	if p, err := exec.LookPath("yt-dlp"); err == nil {
+		return p
 	}
 	return "yt-dlp"
 }
@@ -569,7 +635,12 @@ func loadYouTubeURL(rawURL, customTitle string) ([]Track, error) {
 	cmd := exec.Command(ytDlpBin(), "--flat-playlist", "--dump-single-json", "--no-warnings", rawURL)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("yt-dlp не смог разобрать ссылку: %w", err)
+		if tryAutoUpdateYtDlp() {
+			out, err = exec.Command(ytDlpBin(), "--flat-playlist", "--dump-single-json", "--no-warnings", rawURL).Output()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("yt-dlp не смог разобрать ссылку: %w", err)
+		}
 	}
 
 	var dump ytDlpDump
@@ -716,7 +787,12 @@ func ResolveYouTubeStreamURL(videoURL string, audioOnly bool) (string, error) {
 	cmd := exec.Command(ytDlpBin(), "-f", formatSel, "-g", "--no-warnings", "--no-playlist", videoURL)
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("yt-dlp -g error: %w", err)
+		if tryAutoUpdateYtDlp() {
+			out, err = exec.Command(ytDlpBin(), "-f", formatSel, "-g", "--no-warnings", "--no-playlist", videoURL).Output()
+		}
+		if err != nil {
+			return "", fmt.Errorf("yt-dlp -g error: %w", err)
+		}
 	}
 	line := ""
 	sc := bufio.NewScanner(strings.NewReader(string(out)))

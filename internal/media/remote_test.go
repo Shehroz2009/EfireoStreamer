@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestIsYouTubeURL(t *testing.T) {
@@ -112,5 +113,21 @@ func TestLoadRemoteInputFromHTMLAndSnippet(t *testing.T) {
 
 	if _, err := LoadRemoteInput(ts.URL+"/empty", ""); err == nil {
 		t.Fatalf("expected helpful error for HTML page with no stream URL")
+	}
+}
+
+func TestYtUpdateCooldownPreventsRepeat(t *testing.T) {
+	ytUpdateMu.Lock()
+	prev := ytLastUpdateAttempt
+	ytLastUpdateAttempt = time.Now()
+	ytUpdateMu.Unlock()
+	defer func() {
+		ytUpdateMu.Lock()
+		ytLastUpdateAttempt = prev
+		ytUpdateMu.Unlock()
+	}()
+
+	if tryAutoUpdateYtDlp() {
+		t.Fatalf("expected tryAutoUpdateYtDlp() to return false during cooldown")
 	}
 }
