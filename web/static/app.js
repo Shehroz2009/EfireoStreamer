@@ -826,6 +826,17 @@
     }
   }
 
+  function setIconHidden(node, hide) {
+    if (!node) return;
+    if (hide) {
+      node.setAttribute("hidden", "");
+      node.style.display = "none";
+    } else {
+      node.removeAttribute("hidden");
+      node.style.display = "";
+    }
+  }
+
   function applyLocalVolume() {
     const localVol = Number(el.localVolume.value) / 100;
     const localMuted = el.btnLocalMute.getAttribute("aria-pressed") === "true";
@@ -845,8 +856,8 @@
         pcmGainNode.gain.value = effectiveMuted ? 0 : effectiveVol;
       }
     }
-    el.iconVolOn.hidden = localMuted || localVol === 0;
-    el.iconVolOff.hidden = !(localMuted || localVol === 0);
+    setIconHidden(el.iconVolOn, localMuted || localVol === 0);
+    setIconHidden(el.iconVolOff, !(localMuted || localVol === 0));
     el.localVolume.setAttribute("aria-valuetext", localMuted ? "Без звука" : `${el.localVolume.value}%`);
     syncSliderCSS(el.localVolume);
   }
@@ -1642,10 +1653,10 @@
     }
 
     // Host control state
-    el.ctrlIconPlay.hidden = state.playing;
-    el.ctrlIconPause.hidden = !state.playing;
-    if (el.playerIconPlay) el.playerIconPlay.hidden = state.playing;
-    if (el.playerIconPause) el.playerIconPause.hidden = !state.playing;
+    setIconHidden(el.ctrlIconPlay, state.playing);
+    setIconHidden(el.ctrlIconPause, !state.playing);
+    setIconHidden(el.playerIconPlay, state.playing);
+    setIconHidden(el.playerIconPause, !state.playing);
     if (el.playerPlayPause) {
       el.playerPlayPause.setAttribute("aria-label", state.playing ? "Пауза" : "Играть");
       el.playerPlayPause.title = state.playing ? "Пауза (Пробел)" : "Играть (Пробел)";
@@ -1696,8 +1707,8 @@
     const srvVol = typeof state.volume === "number" ? state.volume : 100;
     const srvMuted = Boolean(state.muted);
     el.ctrlServerMute.setAttribute("aria-pressed", srvMuted ? "true" : "false");
-    el.srvIconVolOn.hidden = srvMuted || srvVol === 0;
-    el.srvIconVolOff.hidden = !(srvMuted || srvVol === 0);
+    setIconHidden(el.srvIconVolOn, srvMuted || srvVol === 0);
+    setIconHidden(el.srvIconVolOff, !(srvMuted || srvVol === 0));
     if (!isDraggingHostVolume) {
       el.hostVolume.value = String(srvVol);
       el.hostVolume.setAttribute("aria-valuetext", srvMuted ? "Без звука" : `${srvVol}%`);
