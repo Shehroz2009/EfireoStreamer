@@ -1,4 +1,4 @@
-# LANStream
+# EfireoStreamer
 
 **English** | [Русский](README.ru.md)
 
@@ -33,22 +33,22 @@ Anyone on your LAN opens the link in a browser (desktop, Android, iPhone/iPad) a
 
 ```bash
 # Stream a folder of music or videos
-go run ./cmd/lanstream ./music
+go run ./cmd/efireostreamer ./music
 
 # Stream a movie with live HLS (/hls/live.m3u8)
-go run ./cmd/lanstream movie.mp4 --hls
+go run ./cmd/efireostreamer movie.mp4 --hls
 
 # Stream a playlist with shuffle and repeat
-go run ./cmd/lanstream playlist.m3u --shuffle --repeat all
+go run ./cmd/efireostreamer playlist.m3u --shuffle --repeat all
 
 # Stream all system audio (native zero-FFmpeg capture by default)
-go run ./cmd/lanstream --system-audio
+go run ./cmd/efireostreamer --system-audio
 
 # Fallback direct FFmpeg system audio capture
-go run ./cmd/lanstream --system-audio --use-ffmpeg
+go run ./cmd/efireostreamer --system-audio --use-ffmpeg
 
 # List available audio capture devices
-go run ./cmd/lanstream --list-devices
+go run ./cmd/efireostreamer --list-devices
 ```
 
 ### Key Flags
@@ -88,12 +88,12 @@ chmod +x build.sh
 ./build.sh
 ```
 
-Prebuilt binaries are generated in `dist/` (and published on [GitHub Releases](https://github.com/Shehroz2009/lanstream/releases)):
-- `lanstream-windows-amd64.exe`, `lanstream-windows-arm64.exe`
-- `lanstream-macos-apple-silicon`, `lanstream-macos-intel`
-- `lanstream-linux-amd64`, `lanstream-linux-arm64`
-- `lanstream-android-arm64` (native `GOOS=android` for Termux)
-- `lanstream-ios-ish-linux-386` (for iOS / iSH)
+Prebuilt binaries are generated in `dist/` (and published on [GitHub Releases](https://github.com/Shehroz2009/efireostreamer/releases)):
+- `efireostreamer-windows-amd64.exe`, `efireostreamer-windows-arm64.exe`
+- `efireostreamer-macos-apple-silicon`, `efireostreamer-macos-intel`
+- `efireostreamer-linux-amd64`, `efireostreamer-linux-arm64`
+- `efireostreamer-android-arm64` (native `GOOS=android` for Termux)
+- `efireostreamer-ios-ish-linux-386` (for iOS / iSH)
 
 ## System Audio (`--system-audio`) by OS
 
@@ -104,7 +104,7 @@ Prebuilt binaries are generated in `dist/` (and published on [GitHub Releases](h
 | **macOS 14.2+** | Native **Core Audio Process Tap** (via built-in `swift`, no BlackHole) | System Audio Recording permission | Fallback: FFmpeg `avfoundation` (BlackHole) |
 | **Android (Termux)** | **`parec`** (`pkg install pulseaudio && pulseaudio --start`) → root **`tinycap` / `alsa_arecord` / `arecord`** | No root (`parec`) or root | Without root, Android restricts capturing other apps' output (typically mic/Termux audio only). For system output, use root or `--audio-device pipe:<fifo>` |
 | **iOS (stock)** | Blocked by iOS sandbox (local files, folders, and playlists work fully) | — | — |
-| **iOS (jailbroken / root)** | **`parec` / `rec`** (Procursus) via root/`sudo`/`su`, or **`pipe:<fifo>`** | root | Fallback: FFmpeg `avfoundation :0`. To capture other apps' output, pipe PCM from a `mediaserverd` tweak into a FIFO (`--audio-device pipe:/tmp/lanstream.pcm`) |
+| **iOS (jailbroken / root)** | **`parec` / `rec`** (Procursus) via root/`sudo`/`su`, or **`pipe:<fifo>`** | root | Fallback: FFmpeg `avfoundation :0`. To capture other apps' output, pipe PCM from a `mediaserverd` tweak into a FIFO (`--audio-device pipe:/tmp/efireostreamer.pcm`) |
 
 ## Server-Side Control
 
@@ -142,6 +142,6 @@ Prebuilt binaries are generated in `dist/` (and published on [GitHub Releases](h
 
 ## Support
 
-If you find LANStream useful, you can support its development:
+If you find EfireoStreamer useful, you can support its development:
 
 <a href="https://www.buymeacoffee.com/shehroz2009" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"></a>

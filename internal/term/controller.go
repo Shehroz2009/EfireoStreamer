@@ -10,8 +10,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"lanstream/internal/player"
-	"lanstream/internal/sysaudio"
+	"efireostreamer/internal/player"
+	"efireostreamer/internal/sysaudio"
 )
 
 type termInputMode int

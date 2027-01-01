@@ -1,6 +1,6 @@
-/* LANStream service worker: network-first app-shell cache for offline fallback.
+/* EfireoStreamer service worker: network-first app-shell cache for offline fallback.
    API, WebSocket, media streams, HLS, SSE, /control and /requests are never cached. */
-var CACHE = "lanstream-shell-v2";
+var CACHE = "efireostreamer-shell-v2";
 var SHELL = ["/", "/assets/styles.css", "/assets/app.js", "/manifest.webmanifest", "/assets/icon-192.png"];
 
 self.addEventListener("install", function (event) {

@@ -493,7 +493,7 @@ func EnsureYtDlp(binDir string) bool {
 	if err != nil {
 		return false
 	}
-	req.Header.Set("User-Agent", "LANStream-yt-dlp-Bootstrap")
+	req.Header.Set("User-Agent", "EfireoStreamer-yt-dlp-Bootstrap")
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Предупреждение: не удалось скачать yt-dlp: %v\n", err)

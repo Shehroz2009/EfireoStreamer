@@ -1,6 +1,6 @@
 {
-  "name": "LANStream — локальный эфир",
-  "short_name": "LANStream",
+  "name": "EfireoStreamer — локальный эфир",
+  "short_name": "EfireoStreamer",
   "description": "Живая трансляция аудио и видео в локальной сети",
   "start_url": "/",
   "scope": "/",

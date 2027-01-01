@@ -4,20 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="LANStream — локальная живая трансляция системного звука, аудио и видео в сети.">
+  <meta name="description" content="EfireoStreamer — локальная живая трансляция системного звука, аудио и видео в сети.">
   <meta name="theme-color" content="#ff3b30">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/assets/icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="LANStream">
-  <title>LANStream — Прямой эфир</title>
+  <meta name="apple-mobile-web-app-title" content="EfireoStreamer">
+  <title>EfireoStreamer — Прямой эфир</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff3b30'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <a href="/" class="brand" aria-label="LANStream главная">
+      <a href="/" class="brand" aria-label="EfireoStreamer главная">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path>
@@ -27,7 +27,7 @@
             <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path>
           </svg>
         </span>
-        <span class="brand-name">LANStream</span>
+        <span class="brand-name">EfireoStreamer</span>
       </a>
       <span id="role-badge" class="role-badge" hidden>Пульт хоста</span>
     </div>
@@ -55,10 +55,10 @@
   <div id="ca-banner" class="ca-banner" role="region" aria-label="Включить защищённый HTTPS" hidden>
     <div class="ca-banner-text">
       <strong>Доступен защищённый HTTPS без предупреждений</strong>
-      <span id="ca-banner-hint" class="ca-banner-hint">Установите сертификат LANStream Root CA один раз, чтобы браузер автоматически переходил на HTTPS.</span>
+      <span id="ca-banner-hint" class="ca-banner-hint">Установите сертификат EfireoStreamer Root CA один раз, чтобы браузер автоматически переходил на HTTPS.</span>
     </div>
     <div class="ca-banner-actions">
-      <a id="btn-download-ca" href="/ca.crt" download="lanstream-ca.crt" class="primary-btn ca-btn">Скачать сертификат</a>
+      <a id="btn-download-ca" href="/ca.crt" download="efireostreamer-ca.crt" class="primary-btn ca-btn">Скачать сертификат</a>
       <button type="button" id="btn-try-https" class="header-btn ca-btn">Перейти на HTTPS</button>
       <button type="button" id="btn-dismiss-ca" class="icon-btn ca-close" aria-label="Скрыть">✕</button>
     </div>
@@ -415,7 +415,7 @@
           <p id="queue-summary" class="queue-summary">Загрузка…</p>
         </div>
         <div class="queue-header-right">
-          <a id="btn-export-playlist" href="/api/playlist.m3u" download="lanstream-playlist.m3u" class="header-btn export-playlist-btn" title="Сохранить очередь в .m3u плейлист" hidden>Сохранить .m3u</a>
+          <a id="btn-export-playlist" href="/api/playlist.m3u" download="efireostreamer-playlist.m3u" class="header-btn export-playlist-btn" title="Сохранить очередь в .m3u плейлист" hidden>Сохранить .m3u</a>
           <div id="queue-badges" class="queue-badges"></div>
         </div>
       </div>

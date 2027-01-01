@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
-	"lanstream/web"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
+	"efireostreamer/web"
 )
 
 func TestConvertSRTToVTT(t *testing.T) {

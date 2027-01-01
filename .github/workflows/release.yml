@@ -39,7 +39,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: lanstream-binaries
+          name: efireostreamer-binaries
           path: dist/*
 
       - name: Publish GitHub Release
@@ -52,5 +52,5 @@ jobs:
             exit 0
           fi
           gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "LANStream ${GITHUB_REF_NAME}" \
+            --title "EfireoStreamer ${GITHUB_REF_NAME}" \
             --generate-notes

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
 )
 
 const (

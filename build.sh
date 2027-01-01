@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_NAME="lanstream"
+APP_NAME="efireostreamer"
 OUT_DIR="${1:-dist}"
 RAW_VER="${2:-${VERSION:-}}"
 
@@ -32,7 +32,7 @@ for target in "${targets[@]}"; do
   if [[ "$goos" == "android" ]]; then
     ldflags="-checklinkname=0 ${ldflags}"
   fi
-  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "$OUT_DIR/$outname" ./cmd/lanstream
+  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "$OUT_DIR/$outname" ./cmd/efireostreamer
 done
 
 echo "Done! Binaries:"

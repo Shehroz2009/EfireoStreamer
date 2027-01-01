@@ -17,18 +17,18 @@ import (
 	"sync"
 	"time"
 
-	"lanstream/internal/hls"
-	"lanstream/internal/media"
-	"lanstream/internal/player"
-	"lanstream/internal/sysaudio"
-	"lanstream/internal/webrtcstream"
+	"efireostreamer/internal/hls"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
+	"efireostreamer/internal/sysaudio"
+	"efireostreamer/internal/webrtcstream"
 
 	qrcode "github.com/skip2/go-qrcode"
 )
 
 const (
-	tokenCookieName    = "lanstream_host_token"
-	clientIDCookieName = "lanstream_client_id"
+	tokenCookieName    = "efireostreamer_host_token"
+	clientIDCookieName = "efireostreamer_client_id"
 )
 
 // Config holds HTTP server settings.
@@ -428,7 +428,7 @@ func (s *Server) handleCACert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-	w.Header().Set("Content-Disposition", `attachment; filename="lanstream-ca.crt"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="efireostreamer-ca.crt"`)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Content-Length", strconv.Itoa(len(s.cfg.CACertPEM)))
 	if r.Method == http.MethodHead {
@@ -1006,7 +1006,7 @@ func (s *Server) handleExportPlaylist(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(&sb, "#EXTINF:%d,%s\n%s\n", dur, label, target)
 	}
 	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="lanstream-playlist.m3u"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="efireostreamer-playlist.m3u"`)
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodHead {
 		w.WriteHeader(http.StatusOK)
@@ -1492,7 +1492,7 @@ func (s *Server) ensureUploadDir() (string, error) {
 	if s.uploadDir != "" {
 		return s.uploadDir, nil
 	}
-	dir, err := os.MkdirTemp("", "lanstream-uploads-*")
+	dir, err := os.MkdirTemp("", "efireostreamer-uploads-*")
 	if err != nil {
 		return "", err
 	}

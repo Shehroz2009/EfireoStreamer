@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
-	"lanstream/web"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
+	"efireostreamer/web"
 )
 
 func TestServerAuthAndMediaEndpoints(t *testing.T) {
@@ -43,7 +43,7 @@ func TestServerAuthAndMediaEndpoints(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("LANStream")) {
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("EfireoStreamer")) {
 		t.Fatalf("expected index HTML, got %d", rec.Code)
 	}
 

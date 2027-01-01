@@ -13,9 +13,9 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
-	"lanstream/internal/sysaudio"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
+	"efireostreamer/internal/sysaudio"
 )
 
 const (
@@ -71,7 +71,7 @@ func NewHub(cfg Config) (*Hub, error) {
 	audioTrack, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
 		"audio",
-		"lanstream",
+		"efireostreamer",
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create opus track: %w", err)
@@ -79,7 +79,7 @@ func NewHub(cfg Config) (*Hub, error) {
 	videoTrack, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000},
 		"video",
-		"lanstream",
+		"efireostreamer",
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create h264 track: %w", err)

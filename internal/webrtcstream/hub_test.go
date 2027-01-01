@@ -6,9 +6,9 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
-	"lanstream/internal/sysaudio"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
+	"efireostreamer/internal/sysaudio"
 )
 
 func TestBuildWebRTCFFmpegArgs(t *testing.T) {

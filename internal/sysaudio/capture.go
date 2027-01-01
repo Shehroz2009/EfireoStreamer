@@ -341,7 +341,7 @@ func (b *Broadcaster) startRawPCM(ns *nativeStream) {
 }
 
 func (b *Broadcaster) startFFmpegFromPCM(ctx context.Context, ns *nativeStream) error {
-	hlsDir, err := os.MkdirTemp("", "lanstream-hls-*")
+	hlsDir, err := os.MkdirTemp("", "efireostreamer-hls-*")
 	if err != nil {
 		return fmt.Errorf("create hls temp dir: %w", err)
 	}
@@ -402,7 +402,7 @@ func (b *Broadcaster) startFFmpegFromPCM(ctx context.Context, ns *nativeStream) 
 }
 
 func (b *Broadcaster) startFFmpegDirect(ctx context.Context, spec CaptureSpec) error {
-	hlsDir, err := os.MkdirTemp("", "lanstream-hls-*")
+	hlsDir, err := os.MkdirTemp("", "efireostreamer-hls-*")
 	if err != nil {
 		return fmt.Errorf("create hls temp dir: %w", err)
 	}

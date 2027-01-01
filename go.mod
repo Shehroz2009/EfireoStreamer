@@ -1,4 +1,4 @@
-module lanstream
+module efireostreamer
 
 go 1.24.0
 

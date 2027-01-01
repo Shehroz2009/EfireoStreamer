@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	caCertFilename   = "lanstream-ca.crt"
-	caKeyFilename    = "lanstream-ca.key"
+	caCertFilename   = "efireostreamer-ca.crt"
+	caKeyFilename    = "efireostreamer-ca.key"
 	leafCertFilename = "tls-cert.pem"
 	leafKeyFilename  = "tls-key.pem"
 )
@@ -75,8 +75,8 @@ func loadOrCreateRootCA(certPath, keyPath string) (*x509.Certificate, *ecdsa.Pri
 	tmpl := &x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
-			Organization: []string{"LANStream"},
-			CommonName:   "LANStream Local Root CA",
+			Organization: []string{"EfireoStreamer"},
+			CommonName:   "EfireoStreamer Local Root CA",
 		},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
@@ -213,8 +213,8 @@ func generateLeafCert(caCert *x509.Certificate, caKey *ecdsa.PrivateKey, extraHo
 	tmpl := &x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
-			Organization: []string{"LANStream"},
-			CommonName:   "LANStream Local",
+			Organization: []string{"EfireoStreamer"},
+			CommonName:   "EfireoStreamer Local",
 		},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(3 * 365 * 24 * time.Hour),

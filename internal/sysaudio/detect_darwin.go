@@ -34,7 +34,7 @@ if #available(macOS 14.2, *) {
     let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
     tapDesc.isPrivate = true
     tapDesc.muteBehavior = .unmuted
-    tapDesc.name = "LANStream System Audio Tap"
+    tapDesc.name = "EfireoStreamer System Audio Tap"
 
     var tapID = AudioObjectID(kAudioObjectUnknown)
     var err = AudioHardwareCreateProcessTap(tapDesc, &tapID)
@@ -44,7 +44,7 @@ if #available(macOS 14.2, *) {
     }
 
     let aggDesc: [String: Any] = [
-        kAudioAggregateDeviceNameKey: "LANStreamTapAggregate",
+        kAudioAggregateDeviceNameKey: "EfireoStreamerTapAggregate",
         kAudioAggregateDeviceUIDKey: UUID().uuidString,
         kAudioAggregateDeviceIsPrivateKey: true,
         kAudioAggregateDeviceTapAutoStartKey: true,
@@ -76,7 +76,7 @@ if #available(macOS 14.2, *) {
     }
     logErr("@RATE \(Int(rate.rounded()))")
 
-    let queue = DispatchQueue(label: "lanstream.tap", qos: .userInteractive)
+    let queue = DispatchQueue(label: "efireostreamer.tap", qos: .userInteractive)
     var ioProcID: AudioDeviceIOProcID?
     let outFD = STDOUT_FILENO
 

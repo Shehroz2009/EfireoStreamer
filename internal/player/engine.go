@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"lanstream/internal/media"
+	"efireostreamer/internal/media"
 )
 
 // Mode represents whether the server is broadcasting media files or live system audio.

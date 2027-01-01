@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
 )
 
 // BuildMediaHLSArgs builds FFmpeg arguments for continuous live HLS streaming of a local track.
@@ -124,7 +124,7 @@ type MediaBroadcaster struct {
 
 // NewMediaBroadcaster creates a temporary HLS output directory bound to engine.
 func NewMediaBroadcaster(engine *player.Engine) (*MediaBroadcaster, error) {
-	dir, err := os.MkdirTemp("", "lanstream-media-hls-*")
+	dir, err := os.MkdirTemp("", "efireostreamer-media-hls-*")
 	if err != nil {
 		return nil, fmt.Errorf("create media hls temp dir: %w", err)
 	}

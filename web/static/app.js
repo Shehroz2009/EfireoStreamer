@@ -179,12 +179,12 @@
 
   function writeClientIDCookie(id) {
     try {
-      document.cookie = `lanstream_client_id=${encodeURIComponent(id)}; Path=/; Max-Age=2592000; SameSite=Lax`;
+      document.cookie = `efireostreamer_client_id=${encodeURIComponent(id)}; Path=/; Max-Age=2592000; SameSite=Lax`;
     } catch (_e) {}
   }
 
   function getOrCreateClientId() {
-    const key = "lanstream_client_id";
+    const key = "efireostreamer_client_id";
     let id = "";
     try {
       const existing = localStorage.getItem(key);
@@ -209,16 +209,16 @@
   }
 
   function loadViewerName() {
-    try { return (localStorage.getItem("lanstream_viewer_name") || "").trim(); } catch (_e) { return ""; }
+    try { return (localStorage.getItem("efireostreamer_viewer_name") || "").trim(); } catch (_e) { return ""; }
   }
 
   function loadLocalQuality() {
-    try { return localStorage.getItem("lanstream_local_quality") || "auto"; } catch (_e) { return "auto"; }
+    try { return localStorage.getItem("efireostreamer_local_quality") || "auto"; } catch (_e) { return "auto"; }
   }
 
   function loadSyncOffsetMs() {
     try {
-      const v = Number(localStorage.getItem("lanstream_sync_offset_ms") || "0");
+      const v = Number(localStorage.getItem("efireostreamer_sync_offset_ms") || "0");
       if (!Number.isFinite(v)) return 0;
       return Math.max(-500, Math.min(500, Math.round(v)));
     } catch (_e) {
@@ -227,7 +227,7 @@
   }
 
   function saveSyncOffsetMs(ms) {
-    try { localStorage.setItem("lanstream_sync_offset_ms", String(ms)); } catch (_e) {}
+    try { localStorage.setItem("efireostreamer_sync_offset_ms", String(ms)); } catch (_e) {}
   }
 
   const QUALITY_RANK = { original: 4, "720p": 3, "480p": 2, "360p": 1, audio: 0 };
@@ -254,7 +254,7 @@
   let rtcPC = null;
   let rtcStream = null;
   try {
-    useWebRTC = localStorage.getItem("lanstream_webrtc") === "1";
+    useWebRTC = localStorage.getItem("efireostreamer_webrtc") === "1";
   } catch (_e) {}
   let wantWakeLock = false;
   let wakeLockSentinel = null;
@@ -270,10 +270,10 @@
   let pcmNextPlayTime = 0;
   let pcmSources = [];
   try {
-    wantWakeLock = localStorage.getItem("lanstream_wakelock") === "1";
-    const subPref = localStorage.getItem("lanstream_subtitles");
+    wantWakeLock = localStorage.getItem("efireostreamer_wakelock") === "1";
+    const subPref = localStorage.getItem("efireostreamer_subtitles");
     if (subPref === "0") wantSubtitles = false;
-    const pcmPref = localStorage.getItem("lanstream_pcm_sync");
+    const pcmPref = localStorage.getItem("efireostreamer_pcm_sync");
     if (pcmPref === "0") wantPCMSync = false;
   } catch (_e) {}
   let mediaHlsEnabled = false;
@@ -328,7 +328,7 @@
       const msg = !canControl
         ? "Хост отозвал доступ к управлению"
         : "Хост включил требование токена для /control";
-      try { sessionStorage.setItem("lanstream_notice", msg); } catch (_e) {}
+      try { sessionStorage.setItem("efireostreamer_notice", msg); } catch (_e) {}
       window.location.replace("/");
       return true;
     }
@@ -398,7 +398,7 @@
       const track = state.currentTrack;
       const title = isSys
         ? (state.streamTitle || "Системный звук")
-        : (track ? track.title : "LANStream");
+        : (track ? track.title : "EfireoStreamer");
       const artist = isSys
         ? (state.systemAudioDevice || "Прямой эфир")
         : (track ? ([track.artist, track.album].filter(Boolean).join(" • ") || `Трек ${state.cursor + 1} из ${(state.queue || []).length}`) : "Прямой эфир");
@@ -406,7 +406,7 @@
         navigator.mediaSession.metadata = new MediaMetadata({
           title,
           artist,
-          album: "LANStream",
+          album: "EfireoStreamer",
         });
       }
       navigator.mediaSession.playbackState = state.playing ? "playing" : "paused";
@@ -452,7 +452,7 @@
 
   function loadEqGains() {
     try {
-      const raw = JSON.parse(localStorage.getItem("lanstream_eq") || "{}");
+      const raw = JSON.parse(localStorage.getItem("efireostreamer_eq") || "{}");
       const out = {};
       for (const band of EQ_BANDS) {
         const v = Number(raw && raw[band.key]);
@@ -467,7 +467,7 @@
   }
 
   function saveEqGains() {
-    try { localStorage.setItem("lanstream_eq", JSON.stringify(eqGains)); } catch (_e) {}
+    try { localStorage.setItem("efireostreamer_eq", JSON.stringify(eqGains)); } catch (_e) {}
   }
 
   function ensureEqChain() {
@@ -1011,7 +1011,7 @@
     if (el.audio.srcObject) el.audio.srcObject = null;
     if (fallbackToHTTP) {
       useWebRTC = false;
-      try { localStorage.setItem("lanstream_webrtc", "0"); } catch (_e) {}
+      try { localStorage.setItem("efireostreamer_webrtc", "0"); } catch (_e) {}
       updateWebRTCButton();
       currentTrackID = null;
       syncMediaPlayback(true);
@@ -2922,7 +2922,7 @@
       // Контроллер, меняющий общее качество сервера, сбрасывает свой ручной оверрайд в "auto",
       // чтобы изменение сразу отобразилось и у него самого.
       manualQuality = "auto";
-      try { localStorage.setItem("lanstream_local_quality", "auto"); } catch (_e) {}
+      try { localStorage.setItem("efireostreamer_local_quality", "auto"); } catch (_e) {}
       if (el.localQuality) {
         el.localQuality.value = "auto";
         updateAutoQualityLabel();
@@ -2937,7 +2937,7 @@
           return;
         }
         useWebRTC = !useWebRTC;
-        try { localStorage.setItem("lanstream_webrtc", useWebRTC ? "1" : "0"); } catch (_e) {}
+        try { localStorage.setItem("efireostreamer_webrtc", useWebRTC ? "1" : "0"); } catch (_e) {}
         updateWebRTCButton();
         if (useWebRTC) {
           startWebRTC();
@@ -2951,7 +2951,7 @@
     if (el.btnPCMSync) {
       el.btnPCMSync.addEventListener("click", () => {
         wantPCMSync = !wantPCMSync;
-        try { localStorage.setItem("lanstream_pcm_sync", wantPCMSync ? "1" : "0"); } catch (_e) {}
+        try { localStorage.setItem("efireostreamer_pcm_sync", wantPCMSync ? "1" : "0"); } catch (_e) {}
         updatePCMSyncUI();
         if (wantPCMSync) {
           syncMediaPlayback(true);
@@ -2967,7 +2967,7 @@
     if (el.btnSubtitles) {
       el.btnSubtitles.addEventListener("click", () => {
         wantSubtitles = !wantSubtitles;
-        try { localStorage.setItem("lanstream_subtitles", wantSubtitles ? "1" : "0"); } catch (_e) {}
+        try { localStorage.setItem("efireostreamer_subtitles", wantSubtitles ? "1" : "0"); } catch (_e) {}
         updateSubtitlesUI();
         showToast(wantSubtitles ? "Субтитры включены" : "Субтитры выключены");
         setStageMenuOpen(false);
@@ -2977,7 +2977,7 @@
     if (el.btnWakeLock) {
       el.btnWakeLock.addEventListener("click", async () => {
         wantWakeLock = !wantWakeLock;
-        try { localStorage.setItem("lanstream_wakelock", wantWakeLock ? "1" : "0"); } catch (_e) {}
+        try { localStorage.setItem("efireostreamer_wakelock", wantWakeLock ? "1" : "0"); } catch (_e) {}
         if (wantWakeLock) {
           await requestWakeLock();
           showToast("Экран не будет гаснуть");
@@ -2993,7 +2993,7 @@
     if (el.localQuality) {
       el.localQuality.addEventListener("change", () => {
         manualQuality = el.localQuality.value || "auto";
-        try { localStorage.setItem("lanstream_local_quality", manualQuality); } catch (_e) {}
+        try { localStorage.setItem("efireostreamer_local_quality", manualQuality); } catch (_e) {}
         renderUI();
         syncMediaPlayback(true);
         const selOpt = el.localQuality.options[el.localQuality.selectedIndex];
@@ -3095,7 +3095,7 @@
       e.preventDefault();
       const nextName = el.viewerNameInput.value.trim().slice(0, 32);
       viewerName = nextName;
-      try { localStorage.setItem("lanstream_viewer_name", viewerName); } catch (_e) {}
+      try { localStorage.setItem("efireostreamer_viewer_name", viewerName); } catch (_e) {}
       el.viewerNameForm.hidden = true;
       updateViewerNameButton();
       try {
@@ -3236,7 +3236,7 @@
       el.hostControlsHint.textContent = tokenlessViewer
         ? "Доступ без токена открыт хостом — изменения синхронизируются у всех"
         : "Изменения синхронизируются у всех зрителей";
-      document.title = tokenlessViewer ? "LANStream — Пульт управления" : "LANStream — Пульт хоста";
+      document.title = tokenlessViewer ? "EfireoStreamer — Пульт управления" : "EfireoStreamer — Пульт хоста";
     } else {
       el.hostAuthCard.hidden = true;
       el.hostViewersCard.hidden = true;
@@ -3260,7 +3260,7 @@
         el.roleBadge.hidden = !canControl;
         el.hostControlsHint.textContent = "Хост выдал вам доступ к управлению эфиром";
       }
-      document.title = "LANStream — Прямой эфир";
+      document.title = "EfireoStreamer — Прямой эфир";
     }
     el.playerTransport.hidden = !hasActiveControls();
     if (el.hostAddCard) {
@@ -3291,7 +3291,7 @@
     if (ua.indexOf("mac") >= 0) {
       return "macOS: откройте файл → Связка ключей → Всегда доверять.";
     }
-    return "Linux: добавьте lanstream-ca.crt в доверенные корневые сертификаты системы/браузера.";
+    return "Linux: добавьте efireostreamer-ca.crt в доверенные корневые сертификаты системы/браузера.";
   }
 
   function buildHTTPSUrl() {
@@ -3329,7 +3329,7 @@
       return true;
     }
     let dismissed = false;
-    try { dismissed = sessionStorage.getItem("lanstream_ca_dismissed") === "1"; } catch (_e) {}
+    try { dismissed = sessionStorage.getItem("efireostreamer_ca_dismissed") === "1"; } catch (_e) {}
     if (!dismissed && el.caBanner) {
       if (el.caBannerHint) {
         el.caBannerHint.textContent = osCAInstallHint();
@@ -3427,14 +3427,14 @@
         if (ok) {
           window.location.replace(buildHTTPSUrl());
         } else {
-          showToast("Сначала установите lanstream-ca.crt в доверенные сертификаты");
+          showToast("Сначала установите efireostreamer-ca.crt в доверенные сертификаты");
         }
       });
     }
     if (el.btnDismissCA) {
       el.btnDismissCA.addEventListener("click", () => {
         if (el.caBanner) el.caBanner.hidden = true;
-        try { sessionStorage.setItem("lanstream_ca_dismissed", "1"); } catch (_e) {}
+        try { sessionStorage.setItem("efireostreamer_ca_dismissed", "1"); } catch (_e) {}
       });
     }
 
@@ -3444,9 +3444,9 @@
     }
 
     try {
-      const notice = sessionStorage.getItem("lanstream_notice");
+      const notice = sessionStorage.getItem("efireostreamer_notice");
       if (notice) {
-        sessionStorage.removeItem("lanstream_notice");
+        sessionStorage.removeItem("efireostreamer_notice");
         showToast(notice);
       }
     } catch (_e) {}

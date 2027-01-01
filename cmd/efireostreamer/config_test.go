@@ -42,7 +42,7 @@ func newTestFlagSet() *flag.FlagSet {
 
 func TestLoadOrCreateConfigCreatesDefaults(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "lanstream.json")
+	path := filepath.Join(dir, "efireostreamer.json")
 	fs := newTestFlagSet()
 
 	loadOrCreateConfig(fs, path, false)
@@ -62,7 +62,7 @@ func TestLoadOrCreateConfigCreatesDefaults(t *testing.T) {
 
 func TestLoadOrCreateConfigRespectsExplicitFlag(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "lanstream.json")
+	path := filepath.Join(dir, "efireostreamer.json")
 	if err := os.WriteFile(path, []byte(`{"port":9090,"volume":55,"shuffle":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestLoadOrCreateConfigRespectsExplicitFlag(t *testing.T) {
 
 func TestLoadOrCreateConfigInvalidJSONFallsBack(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "lanstream.json")
+	path := filepath.Join(dir, "efireostreamer.json")
 	if err := os.WriteFile(path, []byte(`{not valid json`), 0o644); err != nil {
 		t.Fatal(err)
 	}

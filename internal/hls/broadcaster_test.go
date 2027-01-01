@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
 )
 
 func TestBuildMediaHLSArgs(t *testing.T) {

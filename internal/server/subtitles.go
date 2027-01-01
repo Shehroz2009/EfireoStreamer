@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"lanstream/internal/media"
+	"efireostreamer/internal/media"
 )
 
 const maxSubtitleCacheEntries = 32

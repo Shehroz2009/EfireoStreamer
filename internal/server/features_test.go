@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
-	"lanstream/web"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
+	"efireostreamer/web"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -159,7 +159,7 @@ func TestManifestAndServiceWorkerServed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("LANStream")) {
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("EfireoStreamer")) {
 		t.Fatalf("expected manifest, got code=%d body=%s", rec.Code, rec.Body.String())
 	}
 

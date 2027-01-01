@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// BinaryDir returns the directory containing the running lanstream executable.
+// BinaryDir returns the directory containing the running efireostreamer executable.
 func BinaryDir() string {
 	exe, err := os.Executable()
 	if err != nil {
@@ -25,7 +25,7 @@ func BinaryDir() string {
 	return filepath.Dir(exe)
 }
 
-// PrependBinaryDirToPATH ensures binaries placed next to lanstream (ffmpeg/ffprobe)
+// PrependBinaryDirToPATH ensures binaries placed next to efireostreamer (ffmpeg/ffprobe)
 // are discovered first by exec.LookPath and exec.Command.
 func PrependBinaryDirToPATH() {
 	dir := BinaryDir()
@@ -139,7 +139,7 @@ func downloadGzippedBinary(client *http.Client, url, destPath string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "LANStream-FFmpeg-Bootstrap")
+	req.Header.Set("User-Agent", "EfireoStreamer-FFmpeg-Bootstrap")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -189,7 +189,7 @@ func downloadGyanZip(client *http.Client, url, binDir string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "LANStream-FFmpeg-Bootstrap")
+	req.Header.Set("User-Agent", "EfireoStreamer-FFmpeg-Bootstrap")
 
 	resp, err := client.Do(req)
 	if err != nil {

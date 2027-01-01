@@ -1,4 +1,4 @@
-# LANStream
+# EfireoStreamer
 
 [English](README.md) | **Русский**
 
@@ -33,22 +33,22 @@
 
 ```bash
 # Стримить папку с музыкой или видео
-go run ./cmd/lanstream ./music
+go run ./cmd/efireostreamer ./music
 
 # Стримить фильм с HLS (/hls/live.m3u8)
-go run ./cmd/lanstream movie.mp4 --hls
+go run ./cmd/efireostreamer movie.mp4 --hls
 
 # Стримить плейлист с перемешиванием
-go run ./cmd/lanstream playlist.m3u --shuffle --repeat all
+go run ./cmd/efireostreamer playlist.m3u --shuffle --repeat all
 
 # Стримить все звуки системы (штатный захват без FFmpeg)
-go run ./cmd/lanstream --system-audio
+go run ./cmd/efireostreamer --system-audio
 
 # Запасной прямой захват системного звука через FFmpeg
-go run ./cmd/lanstream --system-audio --use-ffmpeg
+go run ./cmd/efireostreamer --system-audio --use-ffmpeg
 
 # Посмотреть доступные аудио-устройства
-go run ./cmd/lanstream --list-devices
+go run ./cmd/efireostreamer --list-devices
 ```
 
 ### Основные флаги
@@ -89,11 +89,11 @@ chmod +x build.sh
 ```
 
 Скрипт соберёт готовые бинарники в `dist/`:
-- `lanstream-windows-amd64.exe`, `lanstream-windows-arm64.exe`
-- `lanstream-macos-apple-silicon`, `lanstream-macos-intel`
-- `lanstream-linux-amd64`, `lanstream-linux-arm64`
-- `lanstream-android-arm64` (нативный `GOOS=android` для Termux)
-- `lanstream-ios-ish-linux-386` (для iOS / iSH)
+- `efireostreamer-windows-amd64.exe`, `efireostreamer-windows-arm64.exe`
+- `efireostreamer-macos-apple-silicon`, `efireostreamer-macos-intel`
+- `efireostreamer-linux-amd64`, `efireostreamer-linux-arm64`
+- `efireostreamer-android-arm64` (нативный `GOOS=android` для Termux)
+- `efireostreamer-ios-ish-linux-386` (для iOS / iSH)
 
 ## Настройка системного звука (`--system-audio`) по ОС
 
@@ -104,7 +104,7 @@ chmod +x build.sh
 | **macOS 14.2+** | Нативный **Core Audio Process Tap** (через штатный `swift`, без BlackHole) | System Audio Recording | Фолбек: FFmpeg `avfoundation` (BlackHole) |
 | **Android (Termux)** | **`parec`** (`pkg install pulseaudio && pulseaudio --start`) → root **`tinycap` / `alsa_arecord` / `arecord`** | Без root (`parec`) или root | Без root Android не отдаёт выход других приложений (обычно микрофон/звук Termux). Для системного звука — root или `--audio-device pipe:<fifo>` |
 | **iOS (обычный)** | Ограничено песочницей (файлы/папки/плейлисты работают полностью) | — | — |
-| **iOS (jailbreak / root)** | **`parec` / `rec`** (Procursus) под root/sudo/su, либо **`pipe:<fifo>`** | root | Фолбек: FFmpeg `avfoundation :0`. Для перехвата вывода других приложений направьте PCM из твика `mediaserverd` в FIFO (`--audio-device pipe:/tmp/lanstream.pcm`) |
+| **iOS (jailbreak / root)** | **`parec` / `rec`** (Procursus) под root/sudo/su, либо **`pipe:<fifo>`** | root | Фолбек: FFmpeg `avfoundation :0`. Для перехвата вывода других приложений направьте PCM из твика `mediaserverd` в FIFO (`--audio-device pipe:/tmp/efireostreamer.pcm`) |
 
 ## Управление с сервера
 
@@ -142,6 +142,6 @@ chmod +x build.sh
 
 ## Поддержать проект
 
-Если LANStream оказался полезным, можно угостить автора кофе:
+Если EfireoStreamer оказался полезным, можно угостить автора кофе:
 
 <a href="https://www.buymeacoffee.com/shehroz2009" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"></a>

@@ -13,7 +13,7 @@ import (
 func GenerateToken(numBytes int) string {
 	b := make([]byte, numBytes)
 	if _, err := rand.Read(b); err != nil {
-		return "lanstream-host-token"
+		return "efireostreamer-host-token"
 	}
 	return hex.EncodeToString(b)
 }

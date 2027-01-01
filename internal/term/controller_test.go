@@ -3,8 +3,8 @@ package term
 import (
 	"testing"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
 )
 
 func TestRawJumpSearchAndCommandModes(t *testing.T) {

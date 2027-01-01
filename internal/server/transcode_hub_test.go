@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"lanstream/internal/media"
-	"lanstream/internal/player"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
 )
 
 func readAllFromTranscode(ctx context.Context, s *sharedTranscode, rd *transcodeReader) ([]byte, error) {

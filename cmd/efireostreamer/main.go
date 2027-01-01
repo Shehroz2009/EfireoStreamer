@@ -20,17 +20,17 @@ import (
 	"syscall"
 	"time"
 
-	"lanstream/internal/hls"
-	"lanstream/internal/media"
-	"lanstream/internal/player"
-	"lanstream/internal/server"
-	"lanstream/internal/sysaudio"
-	"lanstream/internal/term"
-	"lanstream/internal/webrtcstream"
-	"lanstream/web"
+	"efireostreamer/internal/hls"
+	"efireostreamer/internal/media"
+	"efireostreamer/internal/player"
+	"efireostreamer/internal/server"
+	"efireostreamer/internal/sysaudio"
+	"efireostreamer/internal/term"
+	"efireostreamer/internal/webrtcstream"
+	"efireostreamer/web"
 )
 
-var version = "1.8.2"
+var version = "2.0.0"
 
 type tlsNoiseFilterWriter struct {
 	w io.Writer
@@ -108,26 +108,26 @@ func main() {
 	flag.BoolVar(&plainHTTP, "http", false, "Отключить HTTPS и работать по обычному HTTP (по умолчанию включён TLS)")
 	flag.BoolVar(&enableWebRTC, "webrtc", true, "Включить WebRTC-режим с задержкой <1с (требуется FFmpeg)")
 	flag.BoolVar(&noFFmpegDownload, "no-ffmpeg-download", false, "Не скачивать FFmpeg автоматически при отсутствии")
-	flag.StringVar(&configPath, "config", "", "Путь к JSON-конфигу (по умолчанию lanstream.json рядом с бинарником)")
+	flag.StringVar(&configPath, "config", "", "Путь к JSON-конфигу (по умолчанию efireostreamer.json рядом с бинарником)")
 	flag.BoolVar(&tokenlessGranted, "tokenless-granted", false, "Сразу пускать допущенных зрителей в /control без ввода токена")
 	flag.BoolVar(&requireTokenLocal, "require-token-local", false, "Требовать токен даже при входе с этого компьютера")
 	flag.BoolVar(&noTUI, "no-tui", false, "Отключить интерактивные горячие клавиши в терминале")
 	flag.BoolVar(&showVersion, "version", false, "Показать версию и выйти")
 
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, `LANStream v%s — кроссплатформенный сервер живой трансляции в локальной сети
+		fmt.Fprintf(os.Stderr, `EfireoStreamer v%s — кроссплатформенный сервер живой трансляции в локальной сети
 
 Использование:
-  lanstream [флаги] <файл | папка | плейлист.m3u/.pls/.json> [...]
-  lanstream --system-audio [флаги]
+  efireostreamer [флаги] <файл | папка | плейлист.m3u/.pls/.json> [...]
+  efireostreamer --system-audio [флаги]
 
 Примеры:
-  lanstream ./music
-  lanstream movie.mp4 --hls
-  lanstream playlist.m3u ./extra_tracks --shuffle
-  lanstream --system-audio --port 8080
-  lanstream --system-audio --use-ffmpeg
-  lanstream --list-devices
+  efireostreamer ./music
+  efireostreamer movie.mp4 --hls
+  efireostreamer playlist.m3u ./extra_tracks --shuffle
+  efireostreamer --system-audio --port 8080
+  efireostreamer --system-audio --use-ffmpeg
+  efireostreamer --list-devices
 
 Флаги:
 `, version)
@@ -139,12 +139,12 @@ func main() {
 	cfgFile := configPath
 	explicitCfg := configPath != ""
 	if cfgFile == "" {
-		cfgFile = filepath.Join(sysaudio.BinaryDir(), "lanstream.json")
+		cfgFile = filepath.Join(sysaudio.BinaryDir(), "efireostreamer.json")
 	}
 	loadOrCreateConfig(flag.CommandLine, cfgFile, explicitCfg)
 
 	if showVersion {
-		fmt.Printf("lanstream v%s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("efireostreamer v%s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 		return
 	}
 
@@ -438,7 +438,7 @@ func printAudioDevices() {
 func printStartupBanner(snap player.Snapshot, b *sysaudio.Broadcaster, port int, httpsPort int, token string, requireTokenLocal bool, webrtcOn bool) {
 	lanURLs := server.FormatLANURLsScheme("http", port)
 	fmt.Println("══════════════════════════════════════════════════════════════")
-	fmt.Printf("  LANStream v%s (%s/%s) — Прямой эфир запущен\n", version, runtime.GOOS, runtime.GOARCH)
+	fmt.Printf("  EfireoStreamer v%s (%s/%s) — Прямой эфир запущен\n", version, runtime.GOOS, runtime.GOARCH)
 	fmt.Println("══════════════════════════════════════════════════════════════")
 	if snap.Mode == player.ModeSystemAudio {
 		backend := ""
@@ -504,7 +504,7 @@ func tlsCacheDir() string {
 	if err != nil || base == "" {
 		base = os.TempDir()
 	}
-	dir := filepath.Join(base, "LANStream")
+	dir := filepath.Join(base, "EfireoStreamer")
 	_ = os.MkdirAll(dir, 0o700)
 	return dir
 }

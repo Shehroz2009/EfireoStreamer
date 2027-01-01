@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"lanstream/internal/media"
+	"efireostreamer/internal/media"
 )
 
 // RequestInfo describes a viewer request (with likes/dislikes) for a specific track.

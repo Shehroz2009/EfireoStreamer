@@ -3,7 +3,7 @@ package player
 import (
 	"testing"
 
-	"lanstream/internal/media"
+	"efireostreamer/internal/media"
 )
 
 func sampleTracks() []media.Track {

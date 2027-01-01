@@ -150,7 +150,7 @@ func ListDevices() ([]DeviceInfo, error) {
 		if p := findBinWithJBPaths("ffmpeg"); p != "" {
 			devs = append(devs, DeviceInfo{ID: ":0", Name: "iOS Jailbreak FFmpeg avfoundation (" + p + ")"})
 		}
-		devs = append(devs, DeviceInfo{ID: "pipe:/tmp/lanstream.pcm", Name: "Raw PCM FIFO для твика mediaserverd (stereo s16le 48kHz)"})
+		devs = append(devs, DeviceInfo{ID: "pipe:/tmp/efireostreamer.pcm", Name: "Raw PCM FIFO для твика mediaserverd (stereo s16le 48kHz)"})
 		return devs, nil
 	}
 
@@ -237,7 +237,7 @@ func startIOSRootCapture(parentCtx context.Context, overrideDevice string) (*nat
 		return nil, errors.New("на не-джейлбрейкнутом iOS песочница запрещает CLI-процессам захватывать звук; стриминг файлов/папок/плейлистов работает полностью (для jailbreak с root поддерживаются parec, rec, ffmpeg и --audio-device pipe:<fifo>)")
 	}
 
-	hint := "Jailbreak iOS: для перехвата вывода других приложений (а не микрофона) направьте PCM из твика mediaserverd/AudioUnit в FIFO и укажите --audio-device pipe:/tmp/lanstream.pcm."
+	hint := "Jailbreak iOS: для перехвата вывода других приложений (а не микрофона) направьте PCM из твика mediaserverd/AudioUnit в FIFO и укажите --audio-device pipe:/tmp/efireostreamer.pcm."
 
 	if parec := findBinWithJBPaths("parec"); parec != "" {
 		args := []string{"--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=40"}
@@ -372,7 +372,7 @@ func DetectFFmpegDefault(overrideDevice, overrideFormat string) (CaptureSpec, er
 			Format:      format,
 			Input:       dev,
 			DisplayName: "iOS Jailbreak Audio (" + format + ":" + dev + ")",
-			SetupHint:   "В jailbreak iOS для захвата именно системного звука других приложений направьте PCM из твика mediaserverd в FIFO и запустите с --audio-device pipe:/tmp/lanstream.pcm.",
+			SetupHint:   "В jailbreak iOS для захвата именно системного звука других приложений направьте PCM из твика mediaserverd в FIFO и запустите с --audio-device pipe:/tmp/efireostreamer.pcm.",
 		}, nil
 	}
 
